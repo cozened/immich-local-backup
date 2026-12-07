@@ -118,6 +118,28 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(config.stat().st_uid, 99)
         self.assertEqual(config.stat().st_mode & 0o777, 0o700)
 
+    def test_terminal_pasted_paths_replace_defaults_instead_of_appending(self):
+        import pty
+        master, slave = pty.openpty()
+        config, archive = self.root / 'terminal config', self.root / 'terminal archive'
+        process = subprocess.Popen(['bash', str(self.bundle / 'unraid-test.sh'), 'setup'], stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env, text=True)
+        os.close(slave)
+        try:
+            os.write(master, f'{config}\n{archive}\n8097\n'.encode())
+            out, err = process.communicate(timeout=15)
+            self.assertEqual(process.returncode, 0, out + err)
+            self.assertTrue((config / 'settings.json').exists())
+            self.assertTrue((archive / '.immich-local-backup').exists())
+            import xml.etree.ElementTree as E
+            fields = {n.get('Target'): n.text for n in E.parse(self.template).getroot().findall('Config')}
+            self.assertEqual(fields['/backups'], str(archive))
+            self.assertEqual(fields['/config'], str(config))
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+            os.close(master)
+
     def test_refuse_unknown_existing_data(self):
         archive = self.root / "existing"
         archive.mkdir()

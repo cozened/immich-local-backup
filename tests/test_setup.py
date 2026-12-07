@@ -33,20 +33,37 @@ class SetupTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_existing_password_is_preserved_and_missing_password_fails_closed(self):
+    def test_existing_password_is_preserved_and_shared_default_is_created_once(self):
         with patch.dict(os.environ, {'ILB_SETUP_PASSWORD': 'changed-in-unraid'}):
             self.assertEqual(dashboard_token(self.config), self.token)
             self.assertNotIn('ILB_SETUP_PASSWORD', os.environ)
         other = self.root / 'other'
+        notices = []
         with patch.dict(os.environ, {'ILB_SETUP_PASSWORD': ''}):
-            with self.assertRaises(BackupError):
-                dashboard_token(other)
-        self.assertFalse((other / 'dashboard-token').exists())
-        (other / 'foreign-file').write_bytes(b'preserve')
+            username, password = dashboard_credentials(other, on_default=lambda u,p: notices.append((u,p)))
+            self.assertEqual(username, 'backup')
+            self.assertEqual(password, 'immich-backup')
+            self.assertEqual(dashboard_credentials(other, on_default=lambda u,p: notices.append((u,p))), (username,password))
+        self.assertEqual(notices, [(username,password)])
+        self.assertEqual((other / 'dashboard-token').stat().st_mode & 0o777, 0o600)
+        foreign = self.root / 'foreign'
+        foreign.mkdir()
+        (foreign / 'foreign-file').write_bytes(b'preserve')
         with patch.dict(os.environ, {'ILB_SETUP_PASSWORD': 'first-use-password'}):
             with self.assertRaisesRegex(BackupError, 'other data'):
-                dashboard_token(other)
-        self.assertFalse((other / 'dashboard-token').exists())
+                dashboard_token(foreign)
+        self.assertFalse((foreign / 'dashboard-token').exists())
+
+    def test_missing_login_on_existing_library_requires_explicit_recovery(self):
+        initialize(self.config, self.archive, 'primary', 'https://example.invalid', 'private-key')
+        (self.config / 'dashboard-token').unlink()
+        with patch.dict(os.environ, {'ILB_ADMIN_PASSWORD': '', 'ILB_ADMIN_USERNAME': '', 'ILB_SETUP_PASSWORD': ''}):
+            with self.assertRaisesRegex(BackupError, 'credentials are missing'):
+                dashboard_credentials(self.config)
+        self.assertFalse((self.config / 'dashboard-token').exists())
+        self.assertFalse((self.config / 'dashboard-auth.json').exists())
+        with patch.dict(os.environ, {'ILB_ADMIN_PASSWORD': 'explicit-recovery-password'}):
+            self.assertEqual(dashboard_credentials(self.config), ('backup', 'explicit-recovery-password'))
 
     def test_first_setup_saves_private_key_and_defaults_schedule_off(self):
         initialize(self.config, self.archive, 'primary', 'https://example.invalid', 'private-api-key')

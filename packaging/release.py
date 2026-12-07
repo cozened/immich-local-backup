@@ -131,6 +131,7 @@ def verify(manifest_file, execute=subprocess.run):
     command('docker', 'run', '--rm', '--network', 'none', '--security-opt', 'label=disable', '--user', '1000:1000', '--mount', mount, '-e', 'ILB_TEST_ENGINE=/usr/local/bin/immich-archiver', '-e', 'ILB_TEST_SOURCE=yes', '--entrypoint', 'python', tagged, '-m', 'unittest', 'discover', '-q')
     command('docker', 'run', '--rm', '--network', 'none', '--security-opt', 'label=disable', '--user', '0:0', '--mount', mount, '-e', 'ILB_TEST_INSTALLER=yes', '-e', 'ILB_TEST_BOOTSTRAP=yes', '--entrypoint', 'python', tagged, '-m', 'unittest', 'tests.test_unraid_installer', 'tests.test_bootstrap', '-q')
     command(sys.executable, str(source / 'tests/native_smoke.py'), '--image', tagged, '--disposable')
+    command(sys.executable, str(source / 'tests/native_smoke.py'), '--image', tagged, '--disposable', '--auto-login')
     return manifest
 
 

@@ -5,7 +5,7 @@ set -euo pipefail
 umask 077
 
 BUNDLE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-IMAGE=immich-local-backup:unraid-test-20261207-r6
+IMAGE=immich-local-backup:unraid-test-20261207-r7
 NAME=immich-local-backup
 SETTINGS="$BUNDLE_DIR/.unraid-test.paths"
 CONFIG_DIR=/mnt/user/appdata/immich-local-backup
@@ -48,6 +48,14 @@ common_flags() {
         --mount "type=bind,src=$BACKUP_DIR,dst=/backups")
 }
 
+prompt_value() {
+    local variable=$1 label=$2 entered
+    # Keep the editable line empty: pasting a full path must replace the default,
+    # rather than append to a prefilled Readline buffer. Enter accepts the default.
+    read -r -e -p "$label [${!variable}]: " entered
+    printf -v "$variable" '%s' "${entered:-${!variable}}"
+}
+
 require_ready() {
     validate
     [[ -f "$CONFIG_DIR/settings.json" && -f "$BACKUP_DIR/.immich-local-backup" ]] || die "Run setup first."
@@ -64,9 +72,9 @@ setup() {
     [[ -f "$BUNDLE_DIR/image.tar" && -f "$BUNDLE_DIR/SHA256SUMS" ]] || die "Extract the complete test bundle first."
     echo "Checking bundle checksums..."
     (cd "$BUNDLE_DIR" && sha256sum --check --quiet SHA256SUMS) || die "Bundle checksum failed. Copy/extract it again."
-    read -r -e -i "$CONFIG_DIR" -p "Configuration folder: " CONFIG_DIR
-    read -r -e -i "$BACKUP_DIR" -p "Backup folder: " BACKUP_DIR
-    read -r -e -i "$WEB_PORT" -p "Status page port: " WEB_PORT
+    prompt_value CONFIG_DIR "Configuration folder"
+    prompt_value BACKUP_DIR "Backup folder"
+    prompt_value WEB_PORT "Status page port"
     validate
     docker container inspect "$NAME" >/dev/null 2>&1 && die "Container $NAME already exists. Use start/status, or remove the old container deliberately before setup. Data folders are never removed by this helper."
     for path in "$CONFIG_DIR" "$BACKUP_DIR"; do
@@ -157,9 +165,9 @@ upgrade() {
 install_template() {
     [[ -d /mnt/user ]] || die "Start the Unraid array first."
     (cd "$BUNDLE_DIR" && sha256sum --check --quiet SHA256SUMS) || die "Bundle checksum failed."
-    read -r -e -i "$CONFIG_DIR" -p "Configuration folder: " CONFIG_DIR
-    read -r -e -i "$BACKUP_DIR" -p "Backup folder: " BACKUP_DIR
-    read -r -e -i "$WEB_PORT" -p "Web page port: " WEB_PORT
+    prompt_value CONFIG_DIR "Configuration folder"
+    prompt_value BACKUP_DIR "Backup folder"
+    prompt_value WEB_PORT "Web page port"
     validate
     docker load --input "$BUNDLE_DIR/image.tar"
     local configured=no

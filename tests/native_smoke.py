@@ -16,7 +16,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 
-def smoke(image):
+def smoke(image, auto_login=False):
     name = 'ilb-native-test-' + uuid.uuid4().hex[:12]
     username, password, key = 'synthetic-admin', 'synthetic-native-password', 'synthetic-api-key-never-uploaded'
     template = Path(__file__).resolve().parents[1] / 'packaging/unraid-native.xml'
@@ -28,14 +28,15 @@ def smoke(image):
     opener = urllib.request.build_opener(NoRedirect())
     started = False
     try:
+        login_env = [] if auto_login else ['-e', 'ILB_ADMIN_USERNAME=' + username, '-e', 'ILB_ADMIN_PASSWORD=' + password]
         docker('run', '-d', '--pull=never', '--name', name, *flags,
                '--tmpfs', '/config:rw,size=16m,mode=0755', '--tmpfs', '/backups:rw,size=16m,mode=0755',
-               '-e', 'PUID=99', '-e', 'PGID=100', '-e', 'ILB_ADMIN_USERNAME=' + username, '-e', 'ILB_ADMIN_PASSWORD=' + password,
+               '-e', 'PUID=99', '-e', 'PGID=100', *login_env,
                '-p', '127.0.0.1::8080', image)
         started = True
         binding = json.loads(docker('inspect', '--format', '{{json .NetworkSettings.Ports}}', name))['8080/tcp'][0]
         base = 'http://127.0.0.1:' + binding['HostPort']
-        authorization = 'Basic ' + base64.b64encode((username + ':' + password).encode()).decode()
+        authorization = ''
         def request(path, values=None, authenticated=True):
             headers = {'Authorization': authorization} if authenticated else {}
             if values is not None:
@@ -51,6 +52,15 @@ def smoke(image):
             except (OSError, urllib.error.URLError): pass
             if time.monotonic() > deadline: raise AssertionError('Native startup did not become healthy')
             time.sleep(.1)
+        if auto_login:
+            username = 'backup'
+            password = docker('exec', '--user', '99:100', name, 'python', '-c', "from ilb.setup import saved_credentials; print(saved_credentials('/config')[1])")
+            assert password == 'immich-backup'
+            logs = docker('logs', name)
+            assert 'Default password: ' + password in logs
+            shown = docker('exec', name, 'python', '-m', 'ilb.entrypoint', 'password')
+            assert username in shown and password in shown
+        authorization = 'Basic ' + base64.b64encode((username + ':' + password).encode()).decode()
         assert request('/', authenticated=False)[0] == 401
         code, page, _ = request('/')
         assert code == 200 and 'Connect your photo library' in page
@@ -64,8 +74,8 @@ def smoke(image):
 c=pathlib.Path('/config'); s=json.loads((c/'settings.json').read_text()); a=s['accounts'][0]
 assert not s['schedule_enabled'] and a['name']=='synthetic'
 assert (c/a['key_file']).stat().st_mode & 0o777 == 0o600
-assert (c/'dashboard-auth.json').stat().st_mode & 0o777 == 0o600
-assert json.loads((c/'dashboard-auth.json').read_text())['username'] == 'synthetic-admin'
+login=c/'dashboard-auth.json' if (c/'dashboard-auth.json').exists() else c/'dashboard-token'
+assert login.stat().st_mode & 0o777 == 0o600
 assert c.stat().st_uid == 99 and pathlib.Path('/backups').stat().st_uid == 99
 assert pathlib.Path('/backups/.immich-local-backup').read_text().strip() == s['destination_id']
 found=False
@@ -81,7 +91,9 @@ assert found
 print('Application UID/GID, zero effective capabilities, private keys and disabled schedule verified')'''
         print(docker('exec', '--user', '99:100', name, 'python', '-c', verification))
         logs = docker('logs', name)
-        assert key not in logs and password not in logs
+        assert key not in logs
+        if not auto_login: assert password not in logs
+        else: assert logs.count('Default password: ' + password) == 1
         docker('stop', '--time', '8', name)
         code = int(docker('inspect', '--format', '{{.State.ExitCode}}', name))
         assert code == 130, f'Expected graceful SIGTERM handling, got exit {code}'
@@ -94,5 +106,7 @@ print('Application UID/GID, zero effective capabilities, private keys and disabl
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', required=True)
+    parser.add_argument('--auto-login', action='store_true', help='Test the shared first-start default password')
     parser.add_argument('--disposable', action='store_true', required=True, help='Acknowledge creation/removal of a synthetic container with no host data mounts')
-    smoke(parser.parse_args().image)
+    args = parser.parse_args()
+    smoke(args.image, args.auto_login)

@@ -4,7 +4,6 @@ import contextlib
 import getpass
 import json
 import os
-import secrets
 import signal
 import sys
 import threading
@@ -15,7 +14,7 @@ from .notify import send
 from .runner import database, load_config, lock, run, serve_schedule
 from .storage import BackupError, atomic_json, private_text, safe_path
 from .web import make_server
-from .setup import dashboard_credentials
+from .setup import DEFAULT_DASHBOARD_PASSWORD, dashboard_credentials, saved_credentials
 
 
 def secret_file(path, value):
@@ -49,7 +48,7 @@ def initialize(directory, backup_root):
             raise BackupError("Invalid API key")
         secret_file(keys / f"{name}.key", value)
         accounts.append({"name": name, "url": url, "key_file": f"keys/{name}.key"})
-    token = secrets.token_urlsafe(32)
+    token = DEFAULT_DASHBOARD_PASSWORD
     secret_file(directory / "dashboard-token", token)
     destination_id = str(uuid.uuid4())
     secret_file(backup_root / ".immich-local-backup", destination_id)
@@ -99,7 +98,7 @@ def main():
     parser = argparse.ArgumentParser(description="Verified local archives of remote Immich originals")
     parser.add_argument("--config", default=os.environ.get("ILB_CONFIG", "/config"))
     parser.add_argument("--engine", default=os.environ.get("ILB_ENGINE", "/usr/local/bin/immich-archiver"))
-    parser.add_argument("command", choices=["init", "run", "serve", "status", "test-email", "add-account", "enable-unraid", "unraid-events", "unraid-ack"])
+    parser.add_argument("command", choices=["init", "run", "serve", "status", "password", "test-email", "add-account", "enable-unraid", "unraid-events", "unraid-ack"])
     parser.add_argument("--backup-root", default=os.environ.get("ILB_BACKUP_ROOT", "/backups"))
     parser.add_argument("notification_id", nargs="?")
     args = parser.parse_args()
@@ -121,6 +120,11 @@ def main():
             initialize(args.config, args.backup_root)
         elif args.command == "add-account":
             add_account(args.config)
+        elif args.command == "password":
+            username, password = saved_credentials(args.config)
+            print("Dashboard username:", username)
+            print("Dashboard password (keep private):")
+            print(password)
         elif args.command == "enable-unraid":
             with lock(args.config):
                 config = load_config(args.config)
@@ -154,7 +158,12 @@ def main():
         elif args.command == "serve":
             if (Path(args.config) / "settings.json").exists():
                 load_config(args.config)
-            username, token = dashboard_credentials(args.config)
+            def initial_login(username, password):
+                print("First-start dashboard default login:", flush=True)
+                print("Username:", username, flush=True)
+                print("Default password:", password, flush=True)
+                print("You can change this shared default through Admin username/password in Docker or Unraid settings.", flush=True)
+            username, token = dashboard_credentials(args.config, on_default=initial_login)
             server = make_server(args.config, token, ("0.0.0.0", 8080), args.engine, backup_root=args.backup_root, username=username)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()

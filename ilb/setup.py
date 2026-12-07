@@ -47,7 +47,10 @@ def credential_lock(directory):
         yield
 
 
-def dashboard_credentials(directory):
+DEFAULT_DASHBOARD_PASSWORD = 'immich-backup'
+
+
+def dashboard_credentials(directory, on_default=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not (directory / 'settings.json').exists():
@@ -61,6 +64,7 @@ def dashboard_credentials(directory):
         valid_username(username_override)
     if password_override and not valid_password(password_override):
         raise BackupError('Dashboard password must contain 12–4096 characters, without leading/trailing whitespace or newlines')
+    defaulted = False
     with credential_lock(directory):
         auth = safe_path(directory, 'dashboard-auth.json')
         legacy = safe_path(directory, 'dashboard-token')
@@ -68,6 +72,11 @@ def dashboard_credentials(directory):
         username, password = saved_credentials(directory) if exists else ('backup', '')
         username = username_override or username
         password = password_override or password or initial_password
+        if not exists and not password:
+            if (directory / 'settings.json').exists():
+                raise BackupError('Saved dashboard credentials are missing; restore them or set ILB_ADMIN_PASSWORD explicitly')
+            password = DEFAULT_DASHBOARD_PASSWORD
+            defaulted = True
         if not exists and not valid_password(password):
             raise BackupError('First start: set ILB_ADMIN_PASSWORD to at least 12 characters, or initialize locally with init')
         if username_override or password_override:
@@ -76,7 +85,9 @@ def dashboard_credentials(directory):
                 atomic_json(auth, {'username': username, 'password': password})
         elif not exists:
             write_key(legacy, password)
-        return username, password
+    if defaulted and on_default:
+        on_default(username, password)
+    return username, password
 
 
 def valid_password(value):

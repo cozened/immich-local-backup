@@ -47,11 +47,11 @@ WEB_PORT=8080
 
 Bind-mount folders must already exist. Use dedicated directories: Compose applies private SELinux `Z` labels. Do not relabel a share used by unrelated containers.
 
-A fresh `serve` uses `ILB_ADMIN_PASSWORD` (at least 12 characters) and optional `ILB_ADMIN_USERNAME` for authenticated web setup. Nonempty values also update an existing dashboard login on startup; blank values retain the saved login. Set them in a private Compose `.env` or the Unraid Admin username/password fields. The r5 `ILB_SETUP_PASSWORD` variable remains supported for first use only. Web setup keeps daily scheduling disabled until a supervised first run.
+A fresh installation defaults to username `backup` and shared password `immich-backup`. Changing it is optional. Set `ILB_ADMIN_PASSWORD` (at least 12 characters) and `ILB_ADMIN_USERNAME` for your own login. Nonempty values also update an existing dashboard login on startup; blank values retain the saved login. Set them in a private Compose `.env` or the Unraid Admin username/password fields. The r5 `ILB_SETUP_PASSWORD` variable remains supported for first use only. Web setup keeps daily scheduling disabled until a supervised first run.
 
 Initialization prompts privately for the URL, account labels (defaults: tomas, gigja, jonthor, odinn) and keys. It creates a destination marker, not a backup. Integration tests verified `user.read`, `asset.read` and `asset.download` on ordinary upstream Immich v3.4.2 users; hosted forks may differ. Administrator/database permissions are unnecessary.
 
-The dashboard is at http://127.0.0.1:8080. See [GUI operation](docs/GUI.md) for login configuration, account management, schedule settings and job controls. The default username is `backup`. Unchanged older logins use `config/dashboard-token`; custom credentials are saved together in private `config/dashboard-auth.json`. Basic authentication requires an SSH tunnel or TLS reverse proxy beyond a trusted local connection. Do not expose this prototype directly to the Internet.
+The dashboard is at http://127.0.0.1:8080. See [GUI operation](docs/GUI.md) for login configuration, account management, schedule settings and job controls. The fresh-install default login is `backup` / `immich-backup`; existing logins are preserved. Unchanged older logins use `config/dashboard-token`; custom credentials are saved together in private `config/dashboard-auth.json`. Basic authentication requires an SSH tunnel or TLS reverse proxy beyond a trusted local connection. Do not expose this prototype directly to the Internet.
 
 ## Schedule and notifications
 

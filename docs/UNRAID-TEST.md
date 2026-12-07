@@ -10,8 +10,8 @@ Open the Unraid terminal as root and run (adjust the path to where you copied it
 
 ```bash
 cd /mnt/user/downloads
-tar -xzf immich-local-backup-unraid-test-20261207-r6.tar.gz
-cd immich-local-backup-unraid-test-20261207-r6
+tar -xzf immich-local-backup-unraid-test-20261207-r7.tar.gz
+cd immich-local-backup-unraid-test-20261207-r7
 bash unraid-test.sh setup
 ```
 
@@ -202,3 +202,20 @@ bash unraid-test.sh start
 If still on r2/r3/r4, use that working folder in the `cp` command; no intermediate upgrade is needed. Existing login, accounts, API keys, media and schedules are preserved.
 
 In **Unraid → Docker → Immich Local Backup → Edit**, set **Admin username** and **Admin password**, then Apply. The password must be at least 12 characters. Either nonempty field updates the saved value on startup; a blank field preserves its saved value. New blank usernames default to `backup`. Finish or stop a backup before applying container changes. If an older Edit page lacks the new fields, add variables named `ILB_ADMIN_USERNAME` and `ILB_ADMIN_PASSWORD` (password masked) to the r6 container. See `GUI.md` for login persistence and legacy compatibility.
+
+
+## r7: shared default login and terminal path entry
+
+Fresh installations use `backup` / `immich-backup` when no login is supplied. Changing that shared default is optional. Existing r3/r6 passwords are preserved. The first-start log identifies a newly created default login, and `bash unraid-test.sh password` (or `docker exec immich-local-backup python -m ilb.entrypoint password`) displays the saved login locally. Keep the service on a trusted network or protect it with an authenticated HTTPS proxy when using the shared default.
+
+Terminal folder/port prompts now show defaults in brackets with an empty input line. Press Enter to accept a default, or paste the complete desired value. This prevents a pasted absolute path being appended to a prefilled Readline value. A real-terminal regression test covers this case.
+
+Existing combined paths are not rewritten or moved by an upgrade. The running container's archive source can be checked read-only with:
+
+```bash
+docker inspect immich-local-backup --format '{{range .Mounts}}{{if eq .Destination "/backups"}}{{.Source}}{{end}}{{end}}'
+```
+
+If it contains two joined paths, finish the running backup before planning a move. Preserve originals, dotfiles, marker, ownership and manifests together; update the Docker mount and the helper's BACKUP_DIR setting as a matched change. The optional installed notification bridge has its own .unraid-test.paths copy which must also be updated. Do not just replace the mapping with an empty folder. Cross-share copies may require additional space; verify the copied archive before retiring its old location.
+
+To upgrade r6 without relocating storage, extract r7, copy the working r6 .unraid-test.paths into it, then run upgrade and start. Wait for any active backup to finish. Do not rerun setup, and do not expect this upgrade to change a saved password or relocate existing files.

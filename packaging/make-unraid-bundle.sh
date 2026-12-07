@@ -3,8 +3,8 @@
 set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 DEST="$ROOT/dist"
-NAME=immich-local-backup-unraid-test-20261207-r6
-IMAGE=immich-local-backup:unraid-test-20261207-r6
+NAME=immich-local-backup-unraid-test-20261207-r7
+IMAGE=immich-local-backup:unraid-test-20261207-r7
 mkdir -p "$DEST"
 STAGE=$(mktemp -d)
 trap 'rm -rf -- "$STAGE"' EXIT

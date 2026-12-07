@@ -2,7 +2,7 @@
 
 ## Test the Docker-tab installation without a registry account
 
-The r6 bundle includes a native Docker template and the locally built image. Extract the full bundle on Unraid, then run:
+The r7 bundle includes a native Docker template and the locally built image. Extract the full bundle on Unraid, then run:
 
 ```bash
 bash unraid-test.sh install-template
@@ -10,7 +10,7 @@ bash unraid-test.sh install-template
 
 Choose the dedicated configuration/archive paths and web port. This loads the local image and installs a user template. It does not create/start/stop a container or alter existing data folders.
 
-For a new test, use **Docker → Add Container**, select the `immich-local-backup` template, choose dedicated folders, set Admin username and a password of at least 12 characters, and Apply. If an existing installation is running, use a different container name (for example `immich-local-backup-test`), empty dedicated paths and another port such as 8098. Never point two containers at the same config/archive pair. Open WebUI, log in with the selected credentials (username defaults to `backup`), and complete the first-account form. Test the connection, start a supervised backup, then enable the schedule under Settings. The image can prepare new empty root-owned folders, and the app runs under PUID/PGID (99/100 in the Unraid template).
+For a new test, use **Docker → Add Container**, select the `immich-local-backup` template, choose dedicated folders, optionally set your own admin login, and Apply. If an existing installation is running, use a different container name (for example `immich-local-backup-test`), empty dedicated paths and another port such as 8098. Never point two containers at the same config/archive pair. Open WebUI, log in with the selected credentials (username defaults to `backup`), and complete the first-account form. Test the connection, start a supervised backup, then enable the schedule under Settings. The image can prepare new empty root-owned folders, and the app runs under PUID/PGID (99/100 in the Unraid template).
 
 For an existing installation, keep both original paths and the saved dashboard password. Do not create another container with the same name. The bundle's normal `upgrade` command is the simplest migration; the installed native template is available for later Docker GUI edits. Keep the archive and config as a matched pair. A registry-based template is generated only after a real image repository is selected.
 
@@ -18,7 +18,7 @@ The optional pilot helper and notification bridge target the normal `immich-loca
 
 The native template uses a short root bootstrap with only CHOWN/SETUID/SETGID/KILL capabilities. It changes ownership only on empty root-owned mount directories, then drops to the application UID/GID before starting the web server. KILL lets Docker's root init process forward shutdown to the non-root app. Existing trees are never recursively chowned or chmodded. Existing folders owned by a different UID require a matching PUID or a separate empty destination.
 
-Set **Admin username** and **Admin password** in the Unraid template. The username defaults to `backup` when blank on a new installation. A new password needs at least 12 characters. Nonempty values replace the saved dashboard login on startup; blank values retain it, so the fields can be cleared after a successful login. Existing logins remain unchanged when both fields are blank. The old r5 `ILB_SETUP_PASSWORD` still works for first use only. Custom credentials are saved atomically together in mode-600 `dashboard-auth.json`; legacy `dashboard-token` is used only when no new credential file exists. API keys are entered only in the authenticated webpage. Source downloads exclude runtime environment, credentials and media.
+Set **Admin username** and **Admin password** in the Unraid template. The username defaults to `backup` when blank on a new installation. A custom password needs at least 12 characters. On a fresh installation, blank password uses the shared default `immich-backup`; changing it is optional. Nonempty values replace the saved dashboard login on startup; blank values retain it, so the fields can be cleared after a successful login. Existing logins remain unchanged when both fields are blank. The old r5 `ILB_SETUP_PASSWORD` still works for first use only. Custom credentials are saved atomically together in mode-600 `dashboard-auth.json`; legacy `dashboard-token` is used only when no new credential file exists. API keys are entered only in the authenticated webpage. Source downloads exclude runtime environment, credentials and media.
 
 ## GitHub source and registry
 
