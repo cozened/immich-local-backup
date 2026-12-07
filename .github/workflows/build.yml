@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Test and publish
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name != 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare GitHub source and template
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/immich-local-backup"
+          python3 packaging/release.py prepare --github-owner "$GITHUB_REPOSITORY_OWNER" --image "$image" --version 0.1.0-beta.0 --output "$RUNNER_TEMP/release"
+      - name: Build and test without publishing
+        run: python3 packaging/release.py verify "$RUNNER_TEMP/release/release.json"
+
+  publish:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: publish-beta
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare the selected beta release
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/immich-local-backup"
+          python3 packaging/release.py prepare --github-owner "$GITHUB_REPOSITORY_OWNER" --image "$image" --version "${RELEASE_TAG#v}" --output "$RUNNER_TEMP/release"
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build, test and publish version and beta tags
+        run: python3 packaging/release.py publish "$RUNNER_TEMP/release/release.json"

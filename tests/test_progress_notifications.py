@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+import contextlib
+import io
+import json
+import tempfile
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from ilb.__main__ import add_account
+from ilb.notify import send
+from ilb.progress import Progress, local_counts
+from ilb.runner import run, lock, run_engine
+from ilb.storage import BackupError, atomic_json, private_text
+from ilb.unraid import pending, acknowledge
+
+
+class ProgressNotificationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_progress_excludes_metadata_and_quarantine_and_tracks_partials(self):
+        archive = self.root / 'archive'
+        (archive / '.ilb/quarantine').mkdir(parents=True)
+        (archive / '.ilb/quarantine/private.jpg').write_bytes(b'ignore')
+        (archive / 'photo.jpg').write_bytes(b'123')
+        (archive / 'photo.jpg.json').write_bytes(b'metadata')
+        (archive / 'video.mp4.part').write_bytes(b'12345')
+        (archive / 'link').symlink_to('/etc/passwd')
+        self.assertEqual(local_counts(archive), {'local_files': 1, 'local_bytes': 3, 'partial_files': 1, 'partial_bytes': 5})
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            progress = Progress(self.root, 'run', 'tomas')
+            progress.update('downloading', **local_counts(archive))
+        event = json.loads((self.root / 'progress.json').read_text())
+        self.assertEqual(event['local_files'], 1)
+        self.assertNotIn('private.jpg', output.getvalue())
+        self.assertNotIn('photo.jpg', output.getvalue())
+
+    def test_engine_emits_counters_while_transfer_is_in_progress(self):
+        engine = self.root / 'engine'
+        engine.write_text("#!/usr/bin/env python3\nimport os,time,pathlib\np=pathlib.Path(os.environ['IMMICH_DIR'])/'video.part'\np.write_bytes(b'12345')\ntime.sleep(0.3)\np.rename(p.with_name('video.mp4'))\n")
+        engine.chmod(0o700)
+        destination = self.root / 'media'
+        destination.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()):
+            progress = Progress(self.root, 'r1', 'tomas')
+            run_engine(str(engine), {'url': 'https://example.invalid'}, 'hidden-key', destination, 5, progress, interval=0.05)
+        event = json.loads((self.root / 'progress.json').read_text())
+        self.assertEqual(event['partial_files'], 1)
+        self.assertEqual(event['partial_bytes'], 5)
+        self.assertNotIn('hidden-key', json.dumps(event))
+
+    def test_unraid_outbox_never_contains_server_messages_or_credentials(self):
+        config = {'unraid': {'enabled': True}, 'email': {'enabled': True}}
+        with patch('ilb.notify.smtplib.SMTP') as smtp:
+            self.assertTrue(send(config, self.root, 'secret key', 'private filenames', kind='failed', run_id='run1').startswith('queued'))
+            smtp.assert_not_called()
+        events = list(pending(self.root))
+        self.assertEqual(len(events), 1)
+        ident, event = events[0]
+        self.assertEqual(event['kind'], 'failed')
+        self.assertNotIn('secret', json.dumps(event))
+        self.assertEqual(acknowledge(self.root, ident), 'run1')
+        self.assertEqual(list(pending(self.root)), [])
+        with self.assertRaises(BackupError):
+            acknowledge(self.root, '../../settings')
+
+    def test_unraid_queue_write_failure_is_reported(self):
+        with patch('ilb.unraid.atomic_json', side_effect=OSError('sensitive text')):
+            result = send({'unraid': {'enabled': True}}, self.root, 'test', 'body', kind='test')
+        self.assertIn('failed', result)
+        self.assertNotIn('sensitive', result)
+
+    def config(self):
+        config_dir = self.root / 'config'
+        config_dir.mkdir()
+        (config_dir / 'keys').mkdir()
+        (config_dir / 'keys/tomas.key').write_text('old-key')
+        config = {'accounts': [{'name': 'tomas', 'url': 'https://example.invalid', 'key_file': 'keys/tomas.key'}], 'unraid': {'enabled': True}}
+        atomic_json(config_dir / 'settings.json', config)
+        return config_dir, config
+
+    def test_success_queues_notice_failure_queues_alert_and_no_duplicate_after_ack(self):
+        directory, config = self.config()
+        with patch('ilb.runner.archive_account', return_value={'account': 'tomas', 'status': 'verified'}), contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(run(directory, 'unused'))
+        ident, event = list(pending(directory))[0]
+        self.assertEqual(event['kind'], 'verified')
+        acknowledge(directory, ident)
+        with patch('ilb.runner.archive_account', side_effect=BackupError('Failure')), contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(run(directory, 'unused'))
+        self.assertEqual([e['kind'] for _, e in pending(directory)], ['failed'])
+
+    def test_add_account_preserves_old_key_and_archive_settings(self):
+        directory, config = self.config()
+        with patch('builtins.input', side_effect=['gigja', '']), patch('getpass.getpass', return_value='new-key'), contextlib.redirect_stdout(io.StringIO()):
+            add_account(directory)
+        updated = json.loads((directory / 'settings.json').read_text())
+        self.assertEqual(updated['accounts'][0], config['accounts'][0])
+        self.assertEqual(updated['unraid'], config['unraid'])
+        self.assertEqual((directory / 'keys/tomas.key').read_text(), 'old-key')
+        self.assertEqual(private_text(directory / 'keys/gigja.key'), 'new-key')
+        with lock(directory), patch('builtins.input') as prompt:
+            with self.assertRaisesRegex(BackupError, 'Another backup'):
+                add_account(directory)
+            prompt.assert_not_called()
+        with patch('builtins.input', return_value='tomas'):
+            with self.assertRaisesRegex(BackupError, 'unique'):
+                add_account(directory)
+
+    def test_add_account_rolls_back_new_key_when_config_commit_fails(self):
+        directory, _ = self.config()
+        original = (directory / 'settings.json').read_bytes()
+        with patch('builtins.input', side_effect=['gigja', '']), patch('getpass.getpass', return_value='new-key'), patch('ilb.__main__.atomic_json', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                add_account(directory)
+        self.assertFalse((directory / 'keys/gigja.key').exists())
+        self.assertEqual((directory / 'settings.json').read_bytes(), original)

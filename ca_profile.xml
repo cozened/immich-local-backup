@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommunityApplications>
+  <Profile>Immich Local Backup beta: verified local archives of remote Immich originals.</Profile>
+  <WebPage>https://github.com/cozened/immich-local-backup</WebPage>
+  <Icon>https://raw.githubusercontent.com/cozened/immich-local-backup/main/packaging/icon.svg</Icon>
+</CommunityApplications>

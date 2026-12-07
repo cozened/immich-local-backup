@@ -1,0 +1,12 @@
+.git
+.agents
+.aws
+.codex
+.env*
+config
+backups
+secrets
+research
+__pycache__
+*.log
+dist

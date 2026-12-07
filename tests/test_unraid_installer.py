@@ -1,0 +1,268 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Installer flow tests with a fake Docker CLI, in a disposable root container.
+
+These tests never receive a Docker socket and never run on Unraid's /boot.
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+FAKE_DOCKER = r'''#!/usr/bin/env python3
+import json,os,sys,pathlib,xml.etree.ElementTree as E
+args=sys.argv[1:]
+with open(os.environ['FAKE_DOCKER_LOG'],'a') as out: out.write(json.dumps(args)+'\n')
+if args[:2]==['container','inspect']: sys.exit(1)
+if args[0]=='inspect':
+ if 'State.Running' in args[2]: print(os.environ.get('FAKE_SERVICE_RUNNING','false'))
+ elif 'Labels' in args[2]: print('dockerman')
+ else: print('immich-local-backup:old')
+ sys.exit(0)
+if args[0]=='rm': sys.exit(0)
+if args[0]=='load': sys.exit(0)
+if args[0]=='create': print('fake-container-id'); sys.exit(0)
+if args[0] in ('start','stop'): sys.exit(0)
+if args[:2]==['image','inspect']: sys.exit(0)
+if args[0]=='exec':
+ if args[-1]=='unraid-events': print(os.environ.get('FAKE_EVENTS',''))
+ sys.exit(0)
+if args[0]=='run':
+ if args[-1]=='unraid-events': print(os.environ.get('FAKE_EVENTS',''));sys.exit(0)
+ if 'unraid-ack' in args: sys.exit(0)
+ mounts={}
+ env={}
+ for i,arg in enumerate(args):
+  if arg=='--mount':
+   values=dict(p.split('=',1) for p in args[i+1].split(',') if '=' in p)
+   mounts[values['dst']]=values['src']
+  if arg=='--env':
+   k,v=args[i+1].split('=',1);env[k]=v
+ if args[-1]=='init':
+  cfg=pathlib.Path(mounts['/config']); dest=pathlib.Path(mounts['/backups'])
+  (cfg/'settings.json').write_text('{}')
+  (dest/'.immich-local-backup').write_text('test-marker')
+ elif '/template.xml' in mounts:
+  t=E.parse(mounts['/template.xml']);r=t.getroot();r.find('Repository').text=env['IMAGE']
+  for c in r.findall('Config'):
+   key={'/config':'CFG','/backups':'DEST','8080':'PORT'}.get(c.get('Target'))
+   if key:
+    value=env[key];c.text=value;c.set('Default',value)
+   if c.get('Target')=='ILB_SETUP_PASSWORD' and env.get('CONFIGURED')=='yes': c.set('Required','false')
+  print(E.tostring(r,encoding='unicode'))
+ sys.exit(0)
+sys.exit(1)
+'''
+
+
+@unittest.skipUnless(os.environ.get("ILB_TEST_INSTALLER") == "yes", "Run installer checks inside the dedicated disposable root container")
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        self.assertEqual(os.geteuid(), 0)
+        self.temp = tempfile.TemporaryDirectory(prefix="ilb-installer-")
+        self.root = Path(self.temp.name)
+        self.bundle = self.root / "bundle"
+        self.bundle.mkdir()
+        for name in ("unraid-test.sh", "unraid.xml", "unraid-native.xml"):
+            shutil.copy(Path(__file__).resolve().parents[1] / "packaging" / name, self.bundle / name)
+        (self.bundle / "image.tar").write_text("dummy image, fake Docker only")
+        self.env = dict(os.environ)
+        fakebin = self.root / "bin"
+        fakebin.mkdir()
+        docker = fakebin / "docker"
+        docker.write_text(FAKE_DOCKER)
+        docker.chmod(0o755)
+        self.env["PATH"] = str(fakebin) + ":" + self.env["PATH"]
+        self.env["FAKE_DOCKER_LOG"] = str(self.root / "docker.log")
+        Path("/mnt/user").mkdir(parents=True, exist_ok=True)
+        self.template = Path("/boot/config/plugins/dockerMan/templates-user/my-immich-local-backup.xml")
+        if self.template.exists():
+            self.template.unlink()
+        self.checksums()
+
+    def checksums(self):
+        (self.bundle / "SHA256SUMS").write_text("".join(
+            hashlib.sha256((self.bundle / n).read_bytes()).hexdigest() + "  " + n + "\n"
+            for n in ("image.tar", "unraid-test.sh", "unraid.xml", "unraid-native.xml")))
+
+    def tearDown(self):
+        if self.template.exists():
+            self.template.unlink()
+        self.temp.cleanup()
+
+    def setup_command(self, config, archive):
+        return subprocess.run(["bash", str(self.bundle / "unraid-test.sh"), "setup"],
+                              input=f"{config}\n{archive}\n8097\n", text=True,
+                              capture_output=True, env=self.env, timeout=15)
+
+    def test_setup_custom_paths_stopped_container_and_template(self):
+        config = self.root / "private config"
+        archive = self.root / "media & originals"
+        result = self.setup_command(config, archive)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("STOPPED", result.stdout)
+        commands = [json.loads(s) for s in (self.root / "docker.log").read_text().splitlines()]
+        self.assertEqual(sum(c[0] == "create" for c in commands), 1)
+        self.assertFalse(any(c[0] == "start" or c[-1] == "serve" for c in commands))
+        self.assertTrue((config / "settings.json").exists())
+        import xml.etree.ElementTree as E
+        template = E.parse(self.template)
+        mapped = {c.get("Target"): c.text for c in template.getroot().findall("Config")}
+        self.assertEqual(mapped['/backups'], str(archive))
+        self.assertEqual(mapped['/config'], str(config))
+        self.assertEqual(mapped['8080'], '8097')
+        self.assertEqual(config.stat().st_uid, 99)
+        self.assertEqual(config.stat().st_mode & 0o777, 0o700)
+
+    def test_refuse_unknown_existing_data(self):
+        archive = self.root / "existing"
+        archive.mkdir()
+        sentinel = archive / "family-photo.jpg"
+        sentinel.write_bytes(b"keep me")
+        result = self.setup_command(self.root / "config", archive)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("contains other data", result.stderr)
+        self.assertEqual(sentinel.read_bytes(), b"keep me")
+
+    def test_checksum_failure_precedes_setup(self):
+        (self.bundle / "image.tar").write_text("damaged")
+        result = self.setup_command(self.root / "config", self.root / "backups")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("checksum failed", result.stderr)
+        self.assertFalse((self.root / "docker.log").exists())
+
+    def test_nested_paths_rejected(self):
+        result = self.setup_command(self.root / "data", self.root / "data" / "backups")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not nested", result.stderr)
+
+    def ready(self):
+        config, archive = self.root / "config", self.root / "archive"
+        config.mkdir()
+        archive.mkdir()
+        (config / "settings.json").write_text('{}')
+        (config / "run.lock").touch()
+        (archive / ".immich-local-backup").write_text('marker')
+        os.chown(config, 99, 100)
+        os.chown(archive, 99, 100)
+        (self.bundle / ".unraid-test.paths").write_text(f'CONFIG_DIR={config}\nBACKUP_DIR={archive}\nWEB_PORT=8097\n')
+        notify = Path('/usr/local/emhttp/webGui/scripts/notify')
+        notify.parent.mkdir(parents=True, exist_ok=True)
+        notify.write_text('#!/usr/bin/env python3\nimport os,sys,json\nwith open(os.environ["FAKE_NOTIFY_LOG"],"a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\nsys.exit(int(os.environ.get("FAKE_NOTIFY_FAIL","0")))\n')
+        notify.chmod(0o755)
+        self.env['FAKE_NOTIFY_LOG'] = str(self.root / 'notify.log')
+        update = Path('/usr/local/sbin/update_cron')
+        update.parent.mkdir(parents=True, exist_ok=True)
+        update.write_text('#!/bin/sh\nexit 0\n')
+        update.chmod(0o755)
+        return config, archive
+
+    def command(self, name):
+        return subprocess.run(['bash', str(self.bundle / 'unraid-test.sh'), name], text=True, capture_output=True, env=self.env, timeout=15)
+
+    def test_enable_bridge_persists_only_helper_paths_and_five_minute_cron(self):
+        config, archive = self.ready()
+        result = self.command('enable-notifications')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        bridge = Path('/boot/config/plugins/immich-local-backup')
+        self.assertEqual((bridge / 'unraid-test.sh').read_bytes(), (self.bundle / 'unraid-test.sh').read_bytes())
+        self.assertIn(str(config), (bridge / '.unraid-test.paths').read_text())
+        self.assertIn('*/5 * * * * /bin/bash', (bridge / 'notifications.cron').read_text())
+        self.assertFalse((bridge / 'image.tar').exists())
+        commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
+        self.assertTrue(any(c[-1] == 'enable-unraid' for c in commands))
+
+    def test_bridge_dispatches_fixed_messages_and_acknowledges_after_notifier(self):
+        self.ready()
+        self.env['FAKE_EVENTS'] = 'a' * 32 + ' failed\n' + 'b' * 32 + ' verified\n' + 'c' * 32 + ' stopped'
+        result = self.command('notifications')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        notifications = [json.loads(s) for s in (self.root / 'notify.log').read_text().splitlines()]
+        self.assertEqual([n[-1] for n in notifications], ['alert', 'normal', 'warning'])
+        commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
+        self.assertEqual(sum('unraid-ack' in c for c in commands), 3)
+        self.assertTrue(all('--network' in c and 'none' in c for c in commands if c[0] == 'run'))
+
+    def test_bridge_retains_event_if_notifier_fails(self):
+        self.ready()
+        self.env['FAKE_EVENTS'] = 'a' * 32 + ' failed'
+        self.env['FAKE_NOTIFY_FAIL'] = '1'
+        result = self.command('notifications')
+        self.assertNotEqual(result.returncode, 0)
+        commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
+        self.assertFalse(any('unraid-ack' in c for c in commands))
+
+    def test_bridge_rejects_untrusted_output(self):
+        self.ready()
+        self.env['FAKE_EVENTS'] = 'a' * 32 + ' $(touch /tmp/ilb-should-not-exist)'
+        result = self.command('notifications')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'notify.log').exists())
+        self.assertFalse(Path('/tmp/ilb-should-not-exist').exists())
+
+    def test_bridge_uses_current_container_after_native_updates(self):
+        self.ready()
+        self.env['FAKE_SERVICE_RUNNING'] = 'true'
+        self.env['FAKE_EVENTS'] = 'a' * 32 + ' verified'
+        result = self.command('notifications')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
+        executions = [c for c in commands if c[0] == 'exec']
+        self.assertEqual(len(executions), 2)
+        self.assertTrue(all('ilb.entrypoint' in c for c in executions))
+        self.assertFalse(any(c[0] == 'run' for c in commands))
+
+    def test_install_native_template_without_changing_container_or_data(self):
+        config, archive = self.ready()
+        result = subprocess.run(['bash', str(self.bundle / 'unraid-test.sh'), 'install-template'], input=f'{config}\n{archive}\n8097\n', text=True, capture_output=True, env=self.env, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
+        self.assertFalse(any(c[0] in ('create', 'start', 'stop', 'rm') for c in commands))
+        import xml.etree.ElementTree as E
+        root = E.parse(self.template).getroot()
+        configs = {c.get('Target'): c for c in root.findall('Config')}
+        self.assertEqual(configs['/backups'].text, str(archive))
+        self.assertEqual(configs['ILB_ADMIN_PASSWORD'].get('Required'), 'false')
+        self.assertEqual(configs['ILB_ADMIN_PASSWORD'].get('Mask'), 'true')
+        self.assertIn('ILB_ADMIN_USERNAME', configs)
+        self.assertIn('--cap-add=KILL', root.findtext('ExtraParams'))
+        self.assertEqual((config / 'settings.json').read_text(), '{}')
+
+    def test_upgrade_refuses_active_backup_and_preserves_files(self):
+        import fcntl
+        config, _ = self.ready()
+        original = (config / 'settings.json').read_bytes()
+        with (config / 'run.lock').open('a') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            result = self.command('upgrade')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('backup is active', result.stderr)
+        self.assertEqual((config / 'settings.json').read_bytes(), original)
+        commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
+        self.assertFalse(any(c[0] in ('stop', 'rm', 'load') for c in commands))
+
+    def test_upgrade_preserves_data_and_creates_stopped_replacement(self):
+        config, archive = self.ready()
+        sentinel = archive / 'family.jpg'
+        sentinel.write_bytes(b'keep')
+        bridge = Path('/boot/config/plugins/immich-local-backup')
+        bridge.mkdir(exist_ok=True, parents=True)
+        (bridge / 'notifications.cron').write_text('existing schedule')
+        (bridge / 'unraid-test.sh').write_text('old helper')
+        result = self.command('upgrade')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sentinel.read_bytes(), b'keep')
+        self.assertEqual((bridge / 'unraid-test.sh').read_bytes(), (self.bundle / 'unraid-test.sh').read_bytes())
+        self.assertEqual((bridge / 'notifications.cron').read_text(), 'existing schedule')
+        self.assertEqual((config / 'settings.json').read_text(), '{}')
+        commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
+        self.assertEqual(sum(c[0] == 'create' for c in commands), 1)
+        self.assertFalse(any(c[0] == 'start' for c in commands))
+
+
+if __name__ == "__main__":
+    unittest.main()

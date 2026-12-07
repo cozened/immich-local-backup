@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+secrets/
+config/
+backups/
+*.key
+*.log
+__pycache__/
+*.pyc
+.venv/
+test-output/
+dist/
+research/
+API-RESEARCH.md
+INVESTIGATION.md
+TESTING.md

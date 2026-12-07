@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Host-side native template smoke test; uses only disposable tmpfs storage."""
+import argparse
+import base64
+import json
+import re
+import shlex
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+
+def smoke(image):
+    name = 'ilb-native-test-' + uuid.uuid4().hex[:12]
+    username, password, key = 'synthetic-admin', 'synthetic-native-password', 'synthetic-api-key-never-uploaded'
+    template = Path(__file__).resolve().parents[1] / 'packaging/unraid-native.xml'
+    flags = shlex.split(ET.parse(template).getroot().findtext('ExtraParams'))
+    def docker(*args):
+        return subprocess.run(['docker', *args], check=True, capture_output=True, text=True).stdout.strip()
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_): return None
+    opener = urllib.request.build_opener(NoRedirect())
+    started = False
+    try:
+        docker('run', '-d', '--pull=never', '--name', name, *flags,
+               '--tmpfs', '/config:rw,size=16m,mode=0755', '--tmpfs', '/backups:rw,size=16m,mode=0755',
+               '-e', 'PUID=99', '-e', 'PGID=100', '-e', 'ILB_ADMIN_USERNAME=' + username, '-e', 'ILB_ADMIN_PASSWORD=' + password,
+               '-p', '127.0.0.1::8080', image)
+        started = True
+        binding = json.loads(docker('inspect', '--format', '{{json .NetworkSettings.Ports}}', name))['8080/tcp'][0]
+        base = 'http://127.0.0.1:' + binding['HostPort']
+        authorization = 'Basic ' + base64.b64encode((username + ':' + password).encode()).decode()
+        def request(path, values=None, authenticated=True):
+            headers = {'Authorization': authorization} if authenticated else {}
+            if values is not None:
+                headers.update({'Content-Type': 'application/x-www-form-urlencoded', 'Origin': base})
+            req = urllib.request.Request(base + path, data=urllib.parse.urlencode(values).encode() if values is not None else None, headers=headers)
+            try: response = opener.open(req, timeout=3)
+            except urllib.error.HTTPError as exc: response = exc
+            with response: return response.status, response.read().decode(), response.headers
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                if request('/healthz', authenticated=False)[0] == 200: break
+            except (OSError, urllib.error.URLError): pass
+            if time.monotonic() > deadline: raise AssertionError('Native startup did not become healthy')
+            time.sleep(.1)
+        assert request('/', authenticated=False)[0] == 401
+        code, page, _ = request('/')
+        assert code == 200 and 'Connect your photo library' in page
+        csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
+        code, _, headers = request('/setup/save', {'csrf': csrf, 'name': 'synthetic', 'url': 'https://example.invalid', 'key': key})
+        assert code == 303 and headers['Location'] == '/accounts?message=setup'
+        code, page, _ = request(headers['Location'])
+        assert code == 200 and 'Setup complete' in page and key not in page and password not in page
+        # Read as the application user, and inspect the actual app's UID/capabilities.
+        verification = '''import json,pathlib,stat
+c=pathlib.Path('/config'); s=json.loads((c/'settings.json').read_text()); a=s['accounts'][0]
+assert not s['schedule_enabled'] and a['name']=='synthetic'
+assert (c/a['key_file']).stat().st_mode & 0o777 == 0o600
+assert (c/'dashboard-auth.json').stat().st_mode & 0o777 == 0o600
+assert json.loads((c/'dashboard-auth.json').read_text())['username'] == 'synthetic-admin'
+assert c.stat().st_uid == 99 and pathlib.Path('/backups').stat().st_uid == 99
+assert pathlib.Path('/backups/.immich-local-backup').read_text().strip() == s['destination_id']
+found=False
+for p in pathlib.Path('/proc').glob('[0-9]*'):
+ try:
+  if b'ilb' not in (p/'cmdline').read_bytes().split(b'\\0'): continue
+  status=(p/'status').read_text()
+  assert 'Uid:\\t99\\t99\\t99\\t99' in status and 'Gid:\\t100\\t100\\t100\\t100' in status
+  assert 'CapEff:\\t0000000000000000' in status
+  found=True
+ except (FileNotFoundError,ProcessLookupError): pass
+assert found
+print('Application UID/GID, zero effective capabilities, private keys and disabled schedule verified')'''
+        print(docker('exec', '--user', '99:100', name, 'python', '-c', verification))
+        logs = docker('logs', name)
+        assert key not in logs and password not in logs
+        docker('stop', '--time', '8', name)
+        code = int(docker('inspect', '--format', '{{.State.ExitCode}}', name))
+        assert code == 130, f'Expected graceful SIGTERM handling, got exit {code}'
+        print('Native template HTTP setup, authentication and init-forwarded shutdown passed; no remote API request made')
+    finally:
+        if started:
+            docker('rm', '-f', name)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image', required=True)
+    parser.add_argument('--disposable', action='store_true', required=True, help='Acknowledge creation/removal of a synthetic container with no host data mounts')
+    smoke(parser.parse_args().image)

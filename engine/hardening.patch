@@ -1,0 +1,161 @@
+diff --git a/internal/archive/destination.go b/internal/archive/destination.go
+index 8be178d..ceb38e3 100644
+--- a/internal/archive/destination.go
++++ b/internal/archive/destination.go
+@@ -6,6 +6,7 @@ import (
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
++ "errors"
+ )
+ 
+ // sidecarName returns the sidecar filename for a given asset filename, e.g.
+@@ -38,7 +39,18 @@ func sidecarAssetID(path string) string {
+ // (_1, _2, ...) is appended to originalName until a free or matching name is
+ // found.
+ func ResolveDestination(dir, originalName, assetID string) (filename string, alreadyExists bool, err error) {
+-	ext := filepath.Ext(originalName)
++	if originalName == "" || strings.HasPrefix(originalName, ".") || strings.ContainsAny(originalName, "/\\") || strings.HasSuffix(originalName, ".json") || strings.HasSuffix(originalName, ".part") {
++        return "", false, errors.New("unsafe or reserved original filename")
++    }
++    absolute, err := filepath.Abs(dir)
++    if err != nil { return "", false, err }
++    for current := absolute; ; current = filepath.Dir(current) {
++        if info, err := os.Lstat(current); err == nil && info.Mode() & os.ModeSymlink != 0 {
++            return "", false, errors.New("symlink in destination path")
++        } else if err != nil && !os.IsNotExist(err) { return "", false, err }
++        if filepath.Dir(current) == current { break }
++    }
++    ext := filepath.Ext(originalName)
+ 	base := strings.TrimSuffix(originalName, ext)
+ 
+ 	for n := 0; ; n++ {
+@@ -48,7 +60,9 @@ func ResolveDestination(dir, originalName, assetID string) (filename string, alr
+ 		}
+ 
+ 		fullPath := filepath.Join(dir, candidate)
+-		if _, statErr := os.Stat(fullPath); statErr != nil {
++		info, statErr := os.Lstat(fullPath)
++        if statErr == nil && info.Mode() & os.ModeSymlink != 0 { return "", false, errors.New("symlink at destination") }
++        if statErr != nil {
+ 			if os.IsNotExist(statErr) {
+ 				return candidate, false, nil
+ 			}
+diff --git a/internal/archive/download.go b/internal/archive/download.go
+index d4531ac..b58f63e 100644
+--- a/internal/archive/download.go
++++ b/internal/archive/download.go
+@@ -2,6 +2,8 @@ package archive
+ 
+ import (
+ 	"context"
++ "crypto/sha1"
++ "encoding/base64"
+ 	"fmt"
+ 	"io"
+ 	"os"
+@@ -22,7 +24,7 @@ type FileFetcher func(ctx context.Context, assetID string) (io.ReadCloser, error
+ //
+ // The transfer (fetch + copy) is retried up to retries times on failure,
+ // waiting delay between attempts.
+-func DownloadToFile(ctx context.Context, fetch FileFetcher, assetID, dir, filename string, retries int, delay time.Duration) error {
++func DownloadToFile(ctx context.Context, fetch FileFetcher, assetID, dir, filename string, retries int, delay time.Duration, expected ...string) error {
+ 	finalPath := filepath.Join(dir, filename)
+ 	tempPath := finalPath + ".part"
+ 
+@@ -40,7 +42,9 @@ func DownloadToFile(ctx context.Context, fetch FileFetcher, assetID, dir, filena
+ 			}
+ 		}
+ 
+-		if err := attemptDownload(ctx, fetch, assetID, tempPath); err != nil {
++		checksum := ""
++        if len(expected) > 0 { checksum = expected[0] }
++        if err := attemptDownload(ctx, fetch, assetID, tempPath, checksum); err != nil {
+ 			lastErr = err
+ 			_ = os.Remove(tempPath)
+ 			continue
+@@ -54,7 +58,7 @@ func DownloadToFile(ctx context.Context, fetch FileFetcher, assetID, dir, filena
+ 	return fmt.Errorf("downloading asset %s after %d attempts: %w", assetID, retries+1, lastErr)
+ }
+ 
+-func attemptDownload(ctx context.Context, fetch FileFetcher, assetID, tempPath string) error {
++func attemptDownload(ctx context.Context, fetch FileFetcher, assetID, tempPath, expected string) error {
+ 	rc, err := fetch(ctx, assetID)
+ 	if err != nil {
+ 		return fmt.Errorf("fetching asset %s: %w", assetID, err)
+@@ -67,10 +71,14 @@ func attemptDownload(ctx context.Context, fetch FileFetcher, assetID, tempPath s
+ 	}
+ 	defer func() { _ = f.Close() }()
+ 
+-	if _, err := io.Copy(f, rc); err != nil {
++	digest := sha1.New()
++    if _, err := io.Copy(io.MultiWriter(f, digest), rc); err != nil {
+ 		return fmt.Errorf("writing %s: %w", tempPath, err)
+ 	}
+-	return nil
++    if expected != "" && base64.StdEncoding.EncodeToString(digest.Sum(nil)) != expected { return fmt.Errorf("original checksum mismatch") }
++    if err := f.Sync(); err != nil { return fmt.Errorf("syncing original: %w", err) }
++    if err := f.Close(); err != nil { return fmt.Errorf("closing original: %w", err) }
++    return nil
+ }
+ 
+ // WriteSidecar writes rawJSON to filepath.Join(dir, sidecarName(filename)),
+diff --git a/internal/archive/pathtemplate.go b/internal/archive/pathtemplate.go
+index 309bf76..ce321be 100644
+--- a/internal/archive/pathtemplate.go
++++ b/internal/archive/pathtemplate.go
+@@ -3,6 +3,7 @@ package archive
+ import (
+ 	"fmt"
+ 	"strings"
++ "path/filepath"
+ 	"time"
+ )
+ 
+@@ -28,5 +29,7 @@ func RenderPath(tmpl string, t time.Time) (string, error) {
+ 	if strings.Contains(out, "{") || strings.Contains(out, "}") {
+ 		return "", fmt.Errorf("path template %q contains unknown token(s); supported tokens: {year}, {month}, {day}", tmpl)
+ 	}
+-	return out, nil
++	if filepath.IsAbs(out) || strings.Contains(out, "\\") { return "", fmt.Errorf("unsafe path template") }
++    for _, part := range strings.Split(out, "/") { if part == ".." { return "", fmt.Errorf("unsafe path template") } }
++    return out, nil
+ }
+diff --git a/internal/archive/sync.go b/internal/archive/sync.go
+index e926607..f266747 100644
+--- a/internal/archive/sync.go
++++ b/internal/archive/sync.go
+@@ -2,6 +2,7 @@ package archive
+ 
+ import (
+ 	"context"
++ "encoding/json"
+ 	"fmt"
+ 	"io"
+ 	"path/filepath"
+@@ -274,7 +275,9 @@ func (s *Syncer) downloadOne(ctx context.Context, a *immich.Asset, dir, desiredN
+ 		return
+ 	}
+ 
+-	if err := DownloadToFile(ctx, s.Source.DownloadOriginal, a.ID, dir, filename, s.Options.Retries, s.Options.RetryDelay); err != nil {
++	var verification struct { Checksum string `json:"checksum"` }
++    if err := json.Unmarshal(a.RawJSON, &verification); err != nil { report(Event{AssetID:a.ID, Action:ActionFailed, Err:err}); return }
++    if err := DownloadToFile(ctx, s.Source.DownloadOriginal, a.ID, dir, filename, s.Options.Retries, s.Options.RetryDelay, verification.Checksum); err != nil {
+ 		report(Event{AssetID: a.ID, Filename: filename, Action: ActionFailed, Err: err})
+ 		return
+ 	}
+diff --git a/internal/immich/client.go b/internal/immich/client.go
+index cf46c5e..1406dda 100644
+--- a/internal/immich/client.go
++++ b/internal/immich/client.go
+@@ -46,8 +46,8 @@ func NewClient(baseURL, apiKey string) *Client {
+ 	return &Client{
+ 		BaseURL:             strings.TrimRight(baseURL, "/"),
+ 		APIKey:              apiKey,
+-		HTTPClient:          &http.Client{Timeout: 60 * time.Second},
+-		DownloadClient:      &http.Client{},
++		HTTPClient:          &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }},
++		DownloadClient:      &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }},
+ 		DownloadIdleTimeout: 60 * time.Second,
+ 		Retries:             3,
+ 		RetryDelay:          2 * time.Second,

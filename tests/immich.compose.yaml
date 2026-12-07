@@ -1,0 +1,38 @@
+# Disposable integration environment only. Never point it at production storage.
+services:
+  server:
+    image: ghcr.io/immich-app/immich-server:v3.4.2
+    environment:
+      DB_HOSTNAME: database
+      DB_USERNAME: postgres
+      DB_PASSWORD: ilb_disposable_test_only
+      DB_DATABASE_NAME: immich
+      REDIS_HOSTNAME: redis
+      IMMICH_MACHINE_LEARNING_ENABLED: "false"
+    volumes:
+      - media:/data
+    ports:
+      - "127.0.0.1:18283:2283"
+    depends_on:
+      database:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    mem_limit: 3g
+  database:
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
+    environment:
+      POSTGRES_PASSWORD: ilb_disposable_test_only
+      POSTGRES_USER: postgres
+      POSTGRES_DB: immich
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      - database:/var/lib/postgresql/data
+    shm_size: 128mb
+    mem_limit: 1g
+  redis:
+    image: valkey/valkey:9@sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd
+    mem_limit: 256m
+volumes:
+  media:
+  database:

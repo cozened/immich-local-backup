@@ -1,0 +1,358 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+import base64
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+from ilb import accounts
+from ilb.api import Client
+from ilb.control import CURRENT, Controller, BackupStopped, job_state, request as request_control
+from ilb.runner import database, lock, run, run_engine, serve_schedule
+from ilb.storage import BackupError, atomic_json, hashes, private_text
+from ilb.unraid import pending
+from ilb.web import make_server
+from tests.test_mvp import FakeImmich, uid
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None
+
+
+def wait_for(predicate, timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.03)
+    raise AssertionError('Condition not reached before timeout')
+
+
+class GuiControlTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.cfg = self.root / 'config'
+        self.cfg.mkdir()
+        (self.cfg / 'keys').mkdir()
+        self.media = self.root / 'archive'
+        self.media.mkdir()
+        (self.media / '.immich-local-backup').write_text('marker')
+        (self.cfg / 'keys/tomas.key').write_text('key-tomas')
+        (self.cfg / 'keys/tomas.key').chmod(0o600)
+        self.config = {'accounts': [{'name': 'tomas', 'url': 'https://example.invalid', 'key_file': 'keys/tomas.key'}],
+                       'backup_root': str(self.media), 'destination_id': 'marker', 'minimum_free_bytes': 0,
+                       'schedule_enabled': False, 'daily_at': '03:00', 'timezone': 'Atlantic/Reykjavik',
+                       'unraid': {'enabled': True}}
+        self.save()
+        self.server = None
+
+    def save(self):
+        atomic_json(self.cfg / 'settings.json', self.config)
+
+    def tearDown(self):
+        if self.server:
+            self.server.stop_backup()
+            self.server.shutdown()
+            self.server.server_close()
+            self.thread.join()
+        self.temp.cleanup()
+
+    def web(self, engine='unused'):
+        self.server = make_server(self.cfg, 'dashboard-private', ('127.0.0.1', 0), engine)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f'http://127.0.0.1:{self.server.server_port}'
+        self.auth = 'Basic ' + base64.b64encode(b'backup:dashboard-private').decode()
+        _, page, _ = self.http('/')
+        self.csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+
+    def http(self, route, data=None, *, auth=True, headers=None, raw=None):
+        h = {'Authorization': self.auth} if auth else {}
+        if data is not None:
+            raw = urllib.parse.urlencode(data).encode()
+            h['Content-Type'] = 'application/x-www-form-urlencoded'
+        h.update(headers or {})
+        request = urllib.request.Request(self.url + route, data=raw, headers=h)
+        try:
+            response = urllib.request.build_opener(NoRedirect()).open(request, timeout=5)
+        except urllib.error.HTTPError as exc:
+            response = exc
+        with response:
+            return response.status, response.read().decode(), response.headers
+
+    def post(self, route, **data):
+        return self.http(route, {'csrf': self.csrf, **data})
+
+    def test_auth_csrf_origins_sizes_and_never_echo_keys(self):
+        self.web()
+        self.assertEqual(self.http('/accounts', auth=False)[0], 401)
+        self.assertEqual(self.http('/accounts/add', {'name': 'gigja', 'key': 'must-not-leak'}, auth=False)[0], 401)
+        code, page, _ = self.http('/accounts/add', {'name': 'gigja', 'key': 'must-not-leak'})
+        self.assertEqual(code, 403)
+        self.assertNotIn('must-not-leak', page)
+        self.assertEqual(self.http('/jobs/start', {'csrf': self.csrf}, headers={'Origin': 'https://evil.invalid'})[0], 403)
+        self.assertEqual(self.http('/accounts/add', raw=b'x' * 17000, headers={'Content-Type': 'application/x-www-form-urlencoded'})[0], 413)
+        self.assertEqual(self.http('/accounts/add', raw=b'{}', headers={'Content-Type': 'application/json'})[0], 415)
+        for path in ('/', '/accounts', '/settings'):
+            code, page, headers = self.http(path)
+            self.assertEqual(code, 200)
+            self.assertNotIn('key-tomas', page)
+            self.assertNotIn('dashboard-private', page)
+            self.assertIn("form-action 'self'", headers['Content-Security-Policy'])
+            self.assertEqual(headers["Referrer-Policy"], "same-origin")
+
+    def test_add_disable_and_replace_keys_without_leak_or_identity_change(self):
+        with FakeImmich() as source:
+            self.config['accounts'][0]['url'] = source.url
+            self.save()
+            self.web()
+            self.assertEqual(self.post('/accounts/add', name='jonthor', url=source.url, key='private-jonthor')[0], 303)
+            self.assertEqual(private_text(self.cfg / 'keys/jonthor.key'), 'private-jonthor')
+            self.assertEqual((self.cfg / 'keys/jonthor.key').stat().st_mode & 0o777, 0o600)
+            page = self.http('/accounts')[1]
+            self.assertIn('jonthor', page)
+            self.assertNotIn('private-jonthor', page)
+            self.assertEqual(self.post('/accounts/enable', name='jonthor', enabled='false')[0], 303)
+            saved = json.loads((self.cfg / 'settings.json').read_text())
+            self.assertFalse(saved['accounts'][1]['enabled'])
+            sentinel = self.media / 'tomas/2020/photo.jpg'
+            sentinel.parent.mkdir(parents=True)
+            sentinel.write_bytes(b'keep original')
+            atomic_json(self.media / 'tomas/.ilb/identity.json', {'server': Client(source.url, 'x').base, 'user_id': uid('key-tomas')})
+            self.assertEqual(self.post('/accounts/key', name='tomas', key='someone-else')[0], 409)
+            self.assertEqual(private_text(self.cfg / 'keys/tomas.key'), 'key-tomas')
+            self.assertEqual(sentinel.read_bytes(), b'keep original')
+            # An actual rotated key resolves to the same stable user ID.
+            with patch('ilb.accounts.Client.identity', return_value=uid('key-tomas')):
+                self.assertEqual(self.post('/accounts/key', name='tomas', key='rotated-private')[0], 303)
+            self.assertEqual(private_text(self.cfg / 'keys/tomas.key'), 'rotated-private')
+            self.assertNotIn('rotated-private', self.http('/accounts')[1])
+
+    def test_account_validation_failures_do_not_save_keys(self):
+        self.web()
+        for name, url in (('../escape', 'https://example.invalid'), ('tomas', 'https://example.invalid'), ('gigja', 'https://example.invalid/?key=secret')):
+            code, page, _ = self.post('/accounts/add', name=name, url=url, key='new-private-key')
+            self.assertEqual(code, 409)
+            self.assertNotIn('new-private-key', page)
+        self.assertEqual(len(json.loads((self.cfg / 'settings.json').read_text())['accounts']), 1)
+        self.assertFalse((self.cfg / 'keys/gigja.key').exists())
+
+    def test_busy_configuration_changes_refused_and_schedule_validation(self):
+        self.web()
+        original = (self.cfg / 'settings.json').read_bytes()
+        with lock(self.cfg):
+            self.assertEqual(self.post('/accounts/add', name='gigja', url='https://example.invalid', key='private')[0], 409)
+            self.assertEqual(self.post('/accounts/enable', name='tomas', enabled='false')[0], 409)
+            self.assertEqual(self.post('/settings/save', daily_at='04:00', timezone='UTC')[0], 409)
+            self.assertEqual(self.post('/jobs/start')[0], 409)
+        self.assertEqual((self.cfg / 'settings.json').read_bytes(), original)
+        self.assertEqual(self.post('/settings/save', daily_at='04:00', timezone='Not/AZone')[0], 409)
+        self.assertEqual(self.post('/settings/save', daily_at='24:00', timezone='UTC')[0], 409)
+        self.assertEqual(self.post('/settings/save', daily_at='04:30', timezone='Atlantic/Reykjavik', schedule_enabled='on')[0], 303)
+        saved = json.loads((self.cfg / 'settings.json').read_text())
+        self.assertEqual(saved['daily_at'], '04:30')
+        self.assertTrue(saved['schedule_enabled'])
+        self.assertFalse(saved['unraid']['notify_success'])
+        self.assertEqual(self.post('/settings/test-notification')[0], 303)
+        self.assertEqual(list(pending(self.cfg))[0][1]['kind'], 'test')
+
+    def test_test_connection_is_read_only_and_reports_scope_limit(self):
+        with FakeImmich() as source:
+            self.config['accounts'][0]['url'] = source.url
+            self.save()
+            self.web()
+            code, _, headers = self.http('/accounts/test', {'csrf': self.csrf, 'name': 'tomas'}, headers={'Origin': self.url})
+            self.assertEqual(code, 303)
+            self.assertEqual(headers['Location'], '/accounts?message=connection')
+            code, page, _ = self.http(headers['Location'])
+            self.assertEqual(code, 200)
+            self.assertIn('Original-download access will be checked during backup', page)
+            self.assertEqual(source.downloads, 0)
+            self.assertTrue(all(p in ('/api/users/me', '/api/search/metadata') for _, p in source.requests))
+
+    def test_gui_job_pause_resume_stop_and_restart_preserve_downloaded_bytes(self):
+        engine = self.root / 'engine'
+        engine.write_text("#!/usr/bin/env python3\nimport os,time,pathlib\np=pathlib.Path(os.environ['IMMICH_DIR'])/'saved.part'\nf=p.open('ab',buffering=0)\nwhile True:\n f.write(b'x'*100)\n time.sleep(.02)\n")
+        engine.chmod(0o700)
+        with FakeImmich() as source:
+            self.config['accounts'][0]['url'] = source.url
+            self.save()
+            self.web(str(engine))
+            self.assertEqual(self.post('/jobs/start')[0], 303)
+            target = self.media / 'tomas/saved.part'
+            wait_for(lambda: target.exists() and target.stat().st_size >= 100)
+            state = job_state(self.cfg)
+            self.assertEqual(self.post('/jobs/start')[0], 409)
+            self.assertEqual(self.post('/jobs/pause', run=state['run'])[0], 303)
+            wait_for(lambda: job_state(self.cfg)['state'] == 'paused')
+            size = target.stat().st_size
+            time.sleep(0.2)
+            self.assertEqual(target.stat().st_size, size)
+            page = self.http('/')[1]
+            self.assertIn('Resume', page)
+            self.assertIn('http-equiv="refresh"', page)
+            self.assertEqual(self.post('/jobs/resume', run=state['run'])[0], 303)
+            wait_for(lambda: target.stat().st_size > size)
+            self.assertEqual(self.post('/jobs/pause', run=state['run'])[0], 303)
+            wait_for(lambda: job_state(self.cfg)['state'] == 'paused')
+            self.assertEqual(self.post('/jobs/stop', run=state['run'])[0], 303)
+            wait_for(lambda: job_state(self.cfg)['state'] == 'stopped')
+            with contextlib.closing(database(self.cfg)) as db:
+                wait_for(lambda: db.execute('SELECT status FROM runs ORDER BY started DESC LIMIT 1').fetchone()[0] == 'stopped')
+            self.assertTrue(target.exists())
+            self.assertGreater(target.stat().st_size, 0)
+            self.assertIn('stopped', [event['kind'] for _, event in pending(self.cfg)])
+            self.assertEqual(self.post('/jobs/resume', run=state['run'])[0], 409)
+            wait_for(lambda: self.post('/jobs/start')[0] == 303)
+            wait_for(lambda: job_state(self.cfg)['run'] != state['run'])
+            new = job_state(self.cfg)
+            self.assertEqual(self.post('/jobs/stop', run=state['run'])[0], 409)
+            self.assertEqual(self.post('/jobs/stop', run=new['run'])[0], 303)
+            wait_for(lambda: job_state(self.cfg)['state'] == 'stopped')
+
+    def test_pause_and_stop_during_hashing_and_api_use_run_scoped_controls(self):
+        target = self.root / 'large.bin'
+        target.write_bytes(b'x' * 1024 * 1024 * 3)
+        controller = Controller(self.cfg, 'current')
+        request_control(self.cfg, 'current', 'pause')
+        ended = threading.Event()
+        def verify():
+            context = CURRENT.set(controller)
+            try:
+                hashes(target)
+            except BackupStopped:
+                ended.set()
+            finally:
+                CURRENT.reset(context)
+        thread = threading.Thread(target=verify)
+        thread.start()
+        wait_for(lambda: job_state(self.cfg)['state'] == 'paused')
+        self.assertFalse(ended.is_set())
+        request_control(self.cfg, 'current', 'stop')
+        thread.join(3)
+        self.assertTrue(ended.is_set())
+        self.assertEqual(target.stat().st_size, 3 * 1024 * 1024)
+        # A delayed request from an old page never stops a later job.
+        fresh = Controller(self.cfg, 'fresh')
+        context = CURRENT.set(fresh)
+        try:
+            fresh.checkpoint(force=True)
+            with self.assertRaises(BackupError):
+                request_control(self.cfg, 'current', 'stop')
+        finally:
+            CURRENT.reset(context)
+
+    def test_disabled_accounts_never_back_up_and_disabled_schedule_stays_idle(self):
+        self.config['accounts'][0]['enabled'] = False
+        self.save()
+        with self.assertRaisesRegex(BackupError, 'No enabled'):
+            run(self.cfg, 'unused')
+        self.web()
+        self.assertEqual(self.post('/jobs/start')[0], 409)
+        self.config['accounts'][0]['enabled'] = True
+        self.save()
+        class OneLoop:
+            done = False
+            def is_set(self): return self.done
+            def wait(self, _): self.done = True
+        with patch('ilb.runner.run') as execute:
+            serve_schedule(self.cfg, 'unused', OneLoop())
+            execute.assert_not_called()
+
+    def test_paused_time_does_not_exhaust_downloader_timeout(self):
+        engine = self.root / 'timed-engine'
+        engine.write_text("#!/usr/bin/env python3\nimport os,time,pathlib\np=pathlib.Path(os.environ['IMMICH_DIR'])\n(p/'started').touch()\ntime.sleep(1)\n(p/'done').touch()\n")
+        engine.chmod(0o700)
+        controller = Controller(self.cfg, 'timed')
+        failures = []
+        def execute():
+            context = CURRENT.set(controller)
+            try:
+                run_engine(str(engine), {'url': 'https://example.invalid'}, 'private', self.media, 1.5)
+            except BaseException as exc:
+                failures.append(exc)
+            finally:
+                CURRENT.reset(context)
+        thread = threading.Thread(target=execute)
+        thread.start()
+        wait_for(lambda: (self.media / 'started').exists())
+        request_control(self.cfg, 'timed', 'pause')
+        wait_for(lambda: job_state(self.cfg)['state'] == 'paused')
+        time.sleep(1.6)
+        self.assertTrue(thread.is_alive())
+        request_control(self.cfg, 'timed', 'resume')
+        thread.join(3)
+        self.assertEqual(failures, [])
+        self.assertFalse(thread.is_alive())
+        self.assertTrue((self.media / 'done').exists())
+
+    def test_container_shutdown_stops_a_paused_gui_job_cleanly(self):
+        engine = self.root / 'service-engine'
+        engine.write_text("#!/usr/bin/env python3\nimport os,time,pathlib\np=pathlib.Path(os.environ['IMMICH_DIR'])/'retained.part'\nf=p.open('ab',buffering=0)\nwhile True:\n f.write(b'x')\n time.sleep(.02)\n")
+        engine.chmod(0o700)
+        dashboard = self.cfg / 'dashboard-token'
+        dashboard.write_text('dashboard-private')
+        dashboard.chmod(0o600)
+        with FakeImmich() as source:
+            self.config['accounts'][0]['url'] = source.url
+            self.save()
+            process = subprocess.Popen([sys.executable, '-m', 'ilb', '--config', str(self.cfg), '--engine', str(engine), 'serve'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                self.url = 'http://127.0.0.1:8080'
+                self.auth = 'Basic ' + base64.b64encode(b'backup:dashboard-private').decode()
+                def ready():
+                    try:
+                        return self.http('/')[1]
+                    except OSError:
+                        return None
+                page = wait_for(ready)
+                self.csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+                self.assertEqual(self.post('/jobs/start')[0], 303)
+                partial = self.media / 'tomas/retained.part'
+                wait_for(lambda: partial.exists() and partial.stat().st_size > 0)
+                state = job_state(self.cfg)
+                self.assertEqual(self.post('/jobs/pause', run=state['run'])[0], 303)
+                wait_for(lambda: job_state(self.cfg)['state'] == 'paused')
+                process.terminate()
+                process.wait(timeout=10)
+                self.assertEqual(job_state(self.cfg)['state'], 'stopped')
+                self.assertTrue(partial.exists())
+                size = partial.stat().st_size
+                time.sleep(.15)
+                self.assertEqual(partial.stat().st_size, size)
+                with contextlib.closing(database(self.cfg)) as db:
+                    self.assertEqual(db.execute('SELECT status FROM runs').fetchone()[0], 'stopped')
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=3)
+
+    @unittest.skipUnless(os.environ.get('ILB_TEST_ENGINE'), 'Set ILB_TEST_ENGINE')
+    def test_gui_run_real_engine_completes_and_preserves_old_configuration(self):
+        with FakeImmich() as source:
+            self.config['accounts'][0]['url'] = source.url
+            self.save()
+            self.web(os.environ['ILB_TEST_ENGINE'])
+            self.assertEqual(self.post('/jobs/start')[0], 303)
+            wait_for(lambda: job_state(self.cfg) and job_state(self.cfg)['state'] == 'verified')
+            wait_for(lambda: source.downloads == 3)
+            page = self.http('/')[1]
+            self.assertIn('Verified', page)
+            self.assertIn('3 originals', page)
+            self.assertNotIn('key-tomas', page)
+            self.assertEqual(len(json.loads((self.cfg / 'settings.json').read_text())['accounts']), 1)
