@@ -1,6 +1,6 @@
 # Unraid installation
 
-The public Linux amd64 image is `ghcr.io/cozened/immich-local-backup:beta`. The versioned first release is `:0.1.0-beta.1`. Community Apps review is still pending; install the template directly for now.
+The public Linux amd64 image is `ghcr.io/cozened/immich-local-backup:beta`. The current versioned release is `:0.1.0-beta.2`. Community Apps review is still pending; install the template directly for now.
 
 ## New installation
 
@@ -35,6 +35,6 @@ The user confirmed that switching the existing Unraid pilot to the registry imag
 
 Configure SMTP in the application, or use the optional Unraid host bridge described in [the pilot instructions](UNRAID-TEST.md). The container alone cannot invoke Unraid's host notifier. Native notification forwarding has been tested on the pilot; reboot persistence still needs confirmation.
 
-The `:beta` tag receives subsequent tested beta releases. Apply updates when no backup is active. The app has no Docker socket and does not update itself. For fixed-version deployment, use `:0.1.0-beta.1` instead. Preserve both configuration and archives before upgrades. Use the WebUI on a trusted LAN or through an HTTPS reverse proxy.
+The `:beta` tag receives subsequent tested beta releases. Apply updates when no backup is active. The app has no Docker socket and does not update itself. For fixed-version deployment, use `:0.1.0-beta.2` instead. Preserve both configuration and archives before upgrades. Use the WebUI on a trusted LAN or through an HTTPS reverse proxy.
 
 See [native runtime and release details](RELEASING.md), [dashboard instructions](GUI.md), and [validation results](VALIDATION.md).
