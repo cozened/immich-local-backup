@@ -19,7 +19,7 @@ A Docker-first application for verified original photos and videos from remote I
 
 ## Install
 
-The source and Linux amd64 container image are public. The current release is [v0.1.0-beta.1](https://github.com/cozened/immich-local-backup/releases/tag/v0.1.0-beta.1):
+The source and Linux amd64 container image are public. See the [beta releases](https://github.com/cozened/immich-local-backup/releases) for version notes:
 
 ```bash
 docker pull ghcr.io/cozened/immich-local-backup:beta

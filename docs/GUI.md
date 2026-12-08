@@ -12,11 +12,11 @@ Sessions expire after 30 minutes without an authenticated request, 12 hours tota
 
 Cookies are HttpOnly, SameSite=Strict and limited to the app host/path. For an HTTPS reverse proxy, set `ILB_COOKIE_SECURE=true` (Unraid: **HTTPS cookies**) so cookies are sent only over HTTPS. Leave it false for direct HTTP on your LAN; enabling it there prevents login. Proxy request headers cannot change this setting.
 
-## URL errors and parallel dashboards (next beta)
+## URL errors and parallel dashboards (beta.2)
 
 Malformed server addresses, invalid IPv6 syntax and invalid ports show an error without saving setup or ending the login session. Use the full server address, for example `https://x.pixelunion.eu`. Missing a domain suffix can still produce a syntactically valid address; setup saves locally without a remote request, and **Test connection** reports unreachable servers while keeping the account and session. Local hostnames, HTTP, custom ports and IPv6 remain supported.
 
-The version after `0.1.0-beta.1` gives each installation a stable private cookie namespace in `dashboard-cookie.json`. This prevents a test dashboard on another port of the same host from replacing the main dashboard's cookie. Session values remain in memory and expire on restart. With the currently published first beta, use a private browser window for a second installation.
+From `0.1.0-beta.2`, each installation has a stable private cookie namespace in `dashboard-cookie.json`. This prevents a test dashboard on another port of the same host from replacing the main dashboard's cookie. Session values remain in memory and expire on restart. When still using `0.1.0-beta.1`, use a private browser window for a second installation until updating.
 
 ## Overview
 
