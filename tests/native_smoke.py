@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Host-side native template smoke test; uses only disposable tmpfs storage."""
+"""Host-side native template smoke test; uses only disposable Docker volumes."""
 import argparse
 import json
 import re
@@ -26,10 +26,16 @@ def smoke(image, auto_login=False):
         def redirect_request(self, *_): return None
     opener = urllib.request.build_opener(NoRedirect())
     started = False
+    volumes = []
     try:
+        for suffix in ('config', 'backups'):
+            volume = name + '-' + suffix
+            docker('volume', 'create', volume)
+            volumes.append(volume)
         login_env = [] if auto_login else ['-e', 'ILB_ADMIN_USERNAME=' + username, '-e', 'ILB_ADMIN_PASSWORD=' + password]
         docker('run', '-d', '--pull=never', '--name', name, *flags,
-               '--tmpfs', '/config:rw,size=16m,mode=0755', '--tmpfs', '/backups:rw,size=16m,mode=0755',
+               '--mount', f'type=volume,src={volumes[0]},dst=/config',
+               '--mount', f'type=volume,src={volumes[1]},dst=/backups',
                '-e', 'PUID=99', '-e', 'PGID=100', *login_env,
                '-p', '127.0.0.1::8080', image)
         started = True
@@ -75,8 +81,15 @@ def smoke(image, auto_login=False):
         assert code == 200 and 'immich-archiver by PixelUnion' in about
         assert '/pixelunioneu/immich-archiver/commit/' in about and 'Immich database' in about
         csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
-        code, _, headers = request('/setup/save', {'csrf': csrf, 'name': 'synthetic', 'url': 'https://example.invalid', 'key': key})
-        assert code == 303 and headers['Location'] == '/accounts?message=setup'
+        deadline = time.monotonic() + 5
+        while True:
+            code, setup_page, headers = request('/setup/save', {'csrf': csrf, 'name': 'synthetic', 'url': 'https://example.invalid', 'key': key})
+            notice = re.search(r'<div role="status"[^>]*>([^<]*)</div>', setup_page)
+            # Startup recovery briefly holds the same lock on real persistent storage.
+            if code != 409 or not notice or notice.group(1) != 'Another backup is running': break
+            if time.monotonic() > deadline: break
+            time.sleep(.1)
+        assert code == 303 and headers['Location'] == '/accounts?message=setup', (code, notice.group(1) if notice else 'Setup request failed')
         code, page, _ = request(headers['Location'])
         assert code == 200 and 'Setup complete' in page and key not in page and password not in page
         # Read as the application user, and inspect the actual app's UID/capabilities.
@@ -105,6 +118,13 @@ print('Application UID/GID, zero effective capabilities, private keys and disabl
         assert key not in logs
         if not auto_login: assert password not in logs
         else: assert logs.count('Default password: ' + password) == 1
+        code, page, _ = request('/accounts')
+        assert code == 200 and 'Remove account' in page
+        csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
+        assert request('/accounts/remove', {'csrf': csrf, 'name': 'synthetic', 'confirm': 'remove'})[0] == 303
+        assert 'No accounts configured' in request('/accounts')[1]
+        print(docker('exec', '--user', '99:100', name, 'python', '-c',
+                     "import json,pathlib; c=pathlib.Path('/config'); s=json.loads((c/'settings.json').read_text()); assert s['accounts']==[] and not s['schedule_enabled']; assert not list((c/'keys').iterdir()); assert pathlib.Path('/backups/.immich-local-backup').is_file(); print('Last account removed; managed key deleted, destination retained')"))
         code, page, _ = request('/')
         csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
         assert request('/logout', {'csrf': csrf})[0] == 303
@@ -112,10 +132,28 @@ print('Application UID/GID, zero effective capabilities, private keys and disabl
         docker('stop', '--time', '8', name)
         code = int(docker('inspect', '--format', '{{.State.ExitCode}}', name))
         assert code == 130, f'Expected graceful SIGTERM handling, got exit {code}'
-        print('Native template HTTP setup, authentication and init-forwarded shutdown passed; no remote API request made')
+        docker('start', name)
+        binding = json.loads(docker('inspect', '--format', '{{json .NetworkSettings.Ports}}', name))['8080/tcp'][0]
+        base = 'http://127.0.0.1:' + binding['HostPort']
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                if request('/healthz', authenticated=False)[0] == 200: break
+            except (OSError, urllib.error.URLError): pass
+            if time.monotonic() > deadline: raise AssertionError('Empty-account service failed to restart')
+            time.sleep(.1)
+        code, page, _ = request('/login')
+        csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
+        assert request('/login', {'username': username, 'password': password, 'csrf': csrf})[0] == 303
+        assert 'No accounts configured' in request('/accounts')[1]
+        docker('stop', '--time', '8', name)
+        assert int(docker('inspect', '--format', '{{.State.ExitCode}}', name)) == 130
+        print('Native template setup, authentication, last-account removal, empty-account restart and init-forwarded shutdown passed; no remote API request made')
     finally:
         if started:
             docker('rm', '-f', name)
+        for volume in volumes:
+            docker('volume', 'rm', volume)
 
 
 if __name__ == '__main__':

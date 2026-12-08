@@ -1,4 +1,4 @@
-# Web dashboard (r17 beta)
+# Web dashboard (beta)
 
 Open your configured status port (8097 in the Unraid helper). Fresh installations default to username `admin` and password `immich-backup`, with changing it optional. Existing logins remain valid until changed. Since r6, **Unraid → Docker → Immich Local Backup → Edit** has **Admin username** and **Admin password** fields. Enter the desired login and click Apply. From r8, passwords must be at least 4 characters. Nonempty fields replace the saved values when the container starts; blank fields keep their saved values. You can change either field independently. Apply recreates/restarts the container, so finish or stop an active backup first. These are the backup dashboard credentials; they do not change any Immich account.
 
@@ -42,7 +42,9 @@ Existing account entries appear automatically; no reinitialization or re-entry o
 - Saved keys are **write-only in the browser**. Forms never render existing key values or include submitted keys in redirects, errors or logs. Keys remain private mode-600 plaintext files on local storage, not encrypted by the app.
 - Test connection checks account identity and photo listing, without downloading an original or writing remotely. It does not prove original-download permission or backup completeness.
 - Replace API key validates the new key against the archive's bound server/user identity. It rejects another user's key. Before any archive identity has been established, replacement is allowed for an empty account destination so an initially mistyped/revoked key can be fixed.
-- Disable backups retains the key, original files and archive identity. It excludes that account from future runs. Deleting archives or keys is deliberately not a dashboard action in this version.
+- Disable backups retains the key, original files and archive identity. It excludes that account from future runs.
+- From beta.3, open **Remove account**, tick the confirmation, then click **Remove account**. This removes the account from future backups and deletes its app-managed API key unless another configured account uses that same key file. Custom/unmanaged key paths are retained. Original photos/videos, sidecars, archive identities, manifests and history are always kept; nothing is deleted remotely. Removal is blocked while a backup is active.
+- Removing the last account disables automatic scheduling and leaves the dashboard usable with zero accounts, including after a restart. Add an account again through Accounts or the CLI; re-enable scheduling when ready. A retained archive still enforces its bound server/user identity if the same label is added again. A different spelling that collides only by letter case is refused.
 - Account folder labels and the source server of an established account are fixed; add a separate label for another source. Settings/account mutations are refused while a backup is active.
 
 Keys need `user.read`, `asset.read`, and `asset.download`. Adding a key makes no remote request; use Test connection and then a supervised backup.

@@ -19,7 +19,7 @@ from unittest.mock import patch
 from ilb import accounts
 from ilb.api import Client
 from ilb.control import CURRENT, Controller, BackupStopped, job_state, request as request_control
-from ilb.runner import database, lock, run, run_engine, serve_schedule
+from ilb.runner import archive_account, database, load_config, lock, run, run_engine, serve_schedule
 from ilb.storage import BackupError, atomic_json, hashes, private_text
 from ilb.unraid import pending
 from ilb.web import make_server
@@ -153,6 +153,110 @@ class GuiControlTests(unittest.TestCase):
             self.assertNotIn('new-private-key', page)
         self.assertEqual(len(json.loads((self.cfg / 'settings.json').read_text())['accounts']), 1)
         self.assertFalse((self.cfg / 'keys/jane.key').exists())
+
+    def test_remove_requires_confirmation_auth_and_idle_backup_and_keeps_archives_and_history(self):
+        self.config['schedule_enabled'] = True
+        self.save()
+        files = {'john/2020/photo.jpg': b'original photo', 'john/2020/video.mp4': b'original video',
+                 'john/2020/photo.jpg.json': b'original metadata', 'john/.ilb/latest.json': b'original manifest'}
+        for relative, data in files.items():
+            path = self.media / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        with contextlib.closing(database(self.cfg)) as db:
+            db.execute("INSERT INTO runs VALUES ('previous','2026-12-08','2026-12-08','verified','[]','not needed')")
+            db.commit()
+        self.web()
+        original = (self.cfg / 'settings.json').read_bytes()
+        values = {'csrf': self.csrf, 'name': 'john', 'confirm': 'remove'}
+        self.assertEqual(self.http('/accounts/remove', values, auth=False)[0], 303)
+        self.assertEqual(self.http('/accounts/remove', {'name': 'john', 'confirm': 'remove'})[0], 403)
+        self.assertEqual(self.http('/accounts/remove', values, headers={'Origin': 'https://evil.invalid'})[0], 403)
+        self.assertEqual(self.http('/accounts/remove')[0], 404)
+        self.assertEqual(self.post('/accounts/remove', name='john')[0], 409)
+        self.assertEqual(self.post('/accounts/remove', name='absent', confirm='remove')[0], 409)
+        with lock(self.cfg):
+            self.assertEqual(self.post('/accounts/remove', name='john', confirm='remove')[0], 409)
+        self.assertEqual((self.cfg / 'settings.json').read_bytes(), original)
+        self.assertEqual(private_text(self.cfg / 'keys/john.key'), 'key-john')
+        code, _, headers = self.post('/accounts/remove', name='john', confirm='remove')
+        self.assertEqual(code, 303)
+        self.assertEqual(headers['Location'], '/accounts?message=removed')
+        self.assertFalse((self.cfg / 'keys/john.key').exists())
+        saved = load_config(self.cfg)
+        self.assertEqual(saved['accounts'], [])
+        self.assertFalse(saved['schedule_enabled'])
+        for route in ('/', '/accounts', '/settings', '/about'):
+            self.assertEqual(self.http(route)[0], 200)
+        self.assertIn('No accounts configured', self.http('/accounts')[1])
+        self.assertEqual(self.post('/jobs/start')[0], 409)
+        for relative, data in files.items():
+            self.assertEqual((self.media / relative).read_bytes(), data)
+        with contextlib.closing(database(self.cfg)) as db:
+            self.assertEqual(db.execute('SELECT id,status FROM runs').fetchall(), [('previous', 'verified')])
+        self.assertEqual(self.post('/accounts/add', name='John Doe', url='https://example.invalid', key='new-private')[0], 303)
+        self.assertEqual(load_config(self.cfg)['accounts'][0]['name'], 'John Doe')
+
+    def test_failed_account_removal_commit_keeps_the_key_and_configuration(self):
+        original = (self.cfg / 'settings.json').read_bytes()
+        with patch('ilb.accounts.atomic_json', side_effect=OSError('synthetic storage failure')):
+            with self.assertRaises(OSError):
+                accounts.remove(self.cfg, 'john')
+        self.assertEqual((self.cfg / 'settings.json').read_bytes(), original)
+        self.assertEqual(private_text(self.cfg / 'keys/john.key'), 'key-john')
+
+    def test_removal_preserves_shared_and_unmanaged_key_paths(self):
+        self.config['accounts'].append({'name': 'Jane Doe', 'url': 'https://example.invalid', 'key_file': 'keys/john.key'})
+        self.save()
+        accounts.remove(self.cfg, 'john')
+        self.assertEqual(private_text(self.cfg / 'keys/john.key'), 'key-john')
+        saved = load_config(self.cfg)
+        self.assertEqual(saved['accounts'][0]['name'], 'Jane Doe')
+        accounts.remove(self.cfg, 'Jane Doe')
+        self.assertFalse((self.cfg / 'keys/john.key').exists())
+        # A manually configured key path must not let removal unlink app state.
+        self.config['accounts'] = [{'name': 'custom', 'url': 'https://example.invalid', 'key_file': 'settings.json'}]
+        self.save()
+        accounts.remove(self.cfg, 'custom')
+        self.assertTrue((self.cfg / 'settings.json').is_file())
+        self.assertEqual(load_config(self.cfg)['accounts'], [])
+
+    def test_readded_removed_label_cannot_reassign_a_retained_archive_identity(self):
+        with FakeImmich() as source:
+            self.config['accounts'][0]['url'] = source.url
+            self.save()
+            sentinel = self.media / 'john/2020/photo.jpg'
+            sentinel.parent.mkdir(parents=True)
+            sentinel.write_bytes(b'retained original')
+            atomic_json(self.media / 'john/.ilb/identity.json', {'server': Client(source.url, 'x').base, 'user_id': uid('key-john')})
+            accounts.remove(self.cfg, 'john')
+            accounts.add(self.cfg, 'john', source.url, 'different-account-key')
+            saved = load_config(self.cfg)
+            with self.assertRaisesRegex(BackupError, 'identity changed'):
+                archive_account(saved, self.cfg, saved['accounts'][0], 'unused', 'readded')
+            self.assertEqual(sentinel.read_bytes(), b'retained original')
+            self.assertEqual(source.downloads, 0)
+
+    def test_cli_can_add_an_account_after_the_last_account_is_removed(self):
+        from ilb.__main__ import add_account
+        accounts.remove(self.cfg, 'john')
+        with patch('builtins.input', side_effect=['John Doe', 'https://example.invalid']) as prompt, \
+                patch('getpass.getpass', return_value='new-private'), contextlib.redirect_stdout(io.StringIO()):
+            add_account(self.cfg)
+        self.assertIn('https://x.pixelunion.eu', prompt.call_args.args[0])
+        saved = load_config(self.cfg)
+        self.assertEqual(saved['accounts'][0]['name'], 'John Doe')
+        self.assertFalse(saved['schedule_enabled'])
+
+    def test_removal_does_not_allow_case_colliding_retained_archive_labels(self):
+        sentinel = self.media / 'john/photo.jpg'
+        sentinel.parent.mkdir()
+        sentinel.write_bytes(b'retained original')
+        accounts.remove(self.cfg, 'john')
+        with self.assertRaisesRegex(BackupError, 'different letter case'):
+            accounts.add(self.cfg, 'John', 'https://example.invalid', 'different-key')
+        self.assertEqual(sentinel.read_bytes(), b'retained original')
+        self.assertFalse((self.cfg / 'keys/John.key').exists())
 
     def test_busy_configuration_changes_refused_and_schedule_validation(self):
         self.web()

@@ -43,17 +43,36 @@ class ProgressNotificationTests(unittest.TestCase):
 
     def test_engine_emits_counters_while_transfer_is_in_progress(self):
         engine = self.root / 'engine'
-        engine.write_text("#!/usr/bin/env python3\nimport os,time,pathlib\np=pathlib.Path(os.environ['IMMICH_DIR'])/'video.part'\np.write_bytes(b'12345')\ntime.sleep(0.3)\np.rename(p.with_name('video.mp4'))\n")
+        observed = self.root / 'progress-observed'
+        engine.write_text("#!/usr/bin/env python3\nimport os,time,pathlib\n"
+                          "p=pathlib.Path(os.environ['IMMICH_DIR'])/'video.part'\n"
+                          "p.write_bytes(b'12345')\n"
+                          f"observed=pathlib.Path({str(observed)!r})\n"
+                          "deadline=time.monotonic()+4\n"
+                          "while not observed.exists():\n"
+                          " if time.monotonic()>deadline: raise SystemExit(2)\n"
+                          " time.sleep(0.01)\n"
+                          "p.rename(p.with_name('video.mp4'))\n")
         engine.chmod(0o700)
         destination = self.root / 'media'
         destination.mkdir()
-        with contextlib.redirect_stdout(io.StringIO()):
-            progress = Progress(self.root, 'r1', 'john')
+        snapshots = []
+        class ObservedProgress(Progress):
+            def update(self, *args, **kwargs):
+                super().update(*args, **kwargs)
+                event = json.loads(self.path.read_text())
+                snapshots.append(event)
+                if event['partial_files'] == 1 and event['partial_bytes'] == 5:
+                    observed.touch()  # Let the actual subprocess finalize only after reporting the partial.
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            progress = ObservedProgress(self.root, 'r1', 'john')
             run_engine(str(engine), {'url': 'https://example.invalid'}, 'hidden-key', destination, 5, progress, interval=0.05)
-        event = json.loads((self.root / 'progress.json').read_text())
-        self.assertEqual(event['partial_files'], 1)
-        self.assertEqual(event['partial_bytes'], 5)
-        self.assertNotIn('hidden-key', json.dumps(event))
+        self.assertTrue(observed.exists())
+        self.assertTrue(any(event['partial_files'] == 1 and event['partial_bytes'] == 5 for event in snapshots))
+        self.assertEqual((destination / 'video.mp4').read_bytes(), b'12345')
+        self.assertFalse((destination / 'video.part').exists())
+        self.assertNotIn('hidden-key', json.dumps(snapshots))
+        self.assertNotIn('hidden-key', output.getvalue())
 
     def test_unraid_outbox_never_contains_server_messages_or_credentials(self):
         config = {'unraid': {'enabled': True}, 'email': {'enabled': True}}

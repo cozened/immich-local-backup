@@ -29,8 +29,10 @@ def utcnow():
 def load_config(directory):
     config = json.loads((Path(directory) / "settings.json").read_text())
     accounts = config["accounts"]
+    if not isinstance(accounts, list):
+        raise BackupError("Accounts must be a list")
     ids = [a["name"] for a in accounts]
-    if not ids or not all(valid_label(n) for n in ids) or len(ids) != len({n.casefold() for n in ids}):
+    if not all(valid_label(n) for n in ids) or len(ids) != len({n.casefold() for n in ids}):
         raise BackupError("Account labels must be valid folder names and unique regardless of letter case")
     for account in accounts:
         safe_path(directory, account["key_file"])

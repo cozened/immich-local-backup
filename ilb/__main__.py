@@ -70,8 +70,9 @@ def add_account(directory):
         validate_label(name)
         if label_exists(config["accounts"], name):
             raise BackupError("Use a new unique account label, regardless of letter case")
-        default = config["accounts"][0]["url"]
-        url = input(f"Immich URL [{default}]: ").strip() or default
+        default = config["accounts"][0]["url"] if config['accounts'] else ''
+        prompt = f"Immich URL [{default}]: " if default else 'Immich URL (for example, https://x.pixelunion.eu): '
+        url = input(prompt).strip() or default
         from .api import Client
         Client(url, "validation-only")
         value = getpass.getpass(f"API key for {name} (hidden): ").strip()

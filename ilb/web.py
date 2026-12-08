@@ -205,6 +205,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                 return
             messages = {'saved': 'Settings saved.', 'added': 'Account added. Its key is stored privately.', 'setup': 'Setup complete. Test the connection, then start a supervised backup. Daily scheduling is off until you enable it.',
                         'key': 'API key replaced and account identity checked.', 'enabled': 'Account backup setting updated.',
+                        'removed': 'Account removed from future backups. Existing archives and backup history were kept.',
                         'started': 'Backup started. Refresh to follow progress.', 'pause': 'Pause requested. Current I/O may take a moment to finish.',
                         'resume': 'Resume requested.', 'stop': 'Stop requested. Downloaded originals will be retained.',
                         'test': 'Test notification requested. Confirm receipt through your configured channels.',
@@ -356,14 +357,19 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                     target, label = ('false', 'Disable backups') if account.get('enabled', True) else ('true', 'Enable backups')
                     buttons += self.form('/accounts/enable', hidden + f'<input type="hidden" name="enabled" value="{target}">', label, disabled=busy)
                     content += f'<div class="buttons">{buttons}</div><details class="form-footer"><summary>Replace API key</summary>'
-                    content += self.form('/accounts/key', hidden + '<label>New API key<input name="key" type="password" required maxlength="4096" autocomplete="new-password"></label><p><small>The key is never displayed after saving. It must belong to the same Immich account.</small></p>', 'Save replacement key', disabled=busy) + '</details></section>'
-                default = config['accounts'][0]['url']
+                    content += self.form('/accounts/key', hidden + '<label>New API key<input name="key" type="password" required maxlength="4096" autocomplete="new-password"></label><p><small>The key is never displayed after saving. It must belong to the same Immich account.</small></p>', 'Save replacement key', disabled=busy) + '</details>'
+                    content += '<details class="form-footer"><summary>Remove account</summary><p>Remove this account from future backups and remove its saved API key unless another account uses it. Archived photos, videos and backup history are kept. Nothing is deleted from Immich.</p>'
+                    confirmation = '<label class="check"><input type="checkbox" name="confirm" value="remove" required>I want to remove this account and keep its archived files.</label>'
+                    content += self.form('/accounts/remove', hidden + confirmation, 'Remove account', 'danger', disabled=busy) + '</details></section>'
+                if not config['accounts']:
+                    content += '<p>No accounts configured. Add an account to back up a library. Existing archives and history are kept.</p>'
+                default = config['accounts'][0]['url'] if config['accounts'] else ''
                 fields = ('<label for="new-name">Account label</label><input id="new-name" name="name" required maxlength="40" placeholder="John Doe">'
-                          f'<label for="new-url">Immich server</label><input id="new-url" name="url" type="url" required value="{esc(default)}" maxlength="2048">'
+                          f'<label for="new-url">Immich server</label><input id="new-url" name="url" type="url" required value="{esc(default)}" placeholder="https://x.pixelunion.eu" maxlength="2048">'
                           '<label for="new-key">API key</label><input id="new-key" name="key" type="password" required maxlength="4096" autocomplete="new-password">'
                           '<p><small>Use user.read, asset.read and asset.download permissions. Labels allow ASCII letters, numbers, spaces, underscores and hyphens, starting with a letter and without a trailing space. The label becomes the archive folder name.</small></p>')
                 content += '<section class="card"><h2>Add account</h2>' + self.form('/accounts/add', fields, 'Add account', 'primary', busy) + '</section>'
-                content += '<p class="muted">Disabling an account keeps its key and all existing originals. Account changes are unavailable while a backup is active.</p>'
+                content += '<p class="muted">Disabling an account keeps its key and all existing originals. Removing an account keeps its archives and history. Account changes are unavailable while a backup is active.</p>'
             else:
                 title, subtitle = 'Settings', 'Choose when backups run and how results are reported.'
                 checked = lambda value: ' checked' if value else ''
@@ -449,6 +455,11 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                         raise ValueError()
                     accounts.enable(config_dir, name, data['enabled'] == 'true')
                     code = 'enabled'
+                elif route == '/accounts/remove':
+                    if data.get('confirm') != 'remove':
+                        raise BackupError('Confirm account removal; archived files will be kept')
+                    accounts.remove(config_dir, name)
+                    code = 'removed'
                 elif route == '/accounts/test':
                     with lock(config_dir):
                         message = accounts.test(config_dir, name)

@@ -12,6 +12,16 @@ from ilb.storage import BackupError, atomic_json
 
 
 class AccountLabelTests(unittest.TestCase):
+    def test_empty_account_list_is_valid_but_other_empty_types_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp)
+            atomic_json(config / 'settings.json', {'accounts': [], 'schedule_enabled': False})
+            self.assertEqual(load_config(config)['accounts'], [])
+            for invalid in ('', {}, None):
+                atomic_json(config / 'settings.json', {'accounts': invalid})
+                with self.assertRaises(BackupError):
+                    load_config(config)
+
     def test_unsafe_labels_cannot_create_keys_or_change_configuration(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp)

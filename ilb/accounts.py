@@ -53,6 +53,9 @@ def add(directory, name, url, key):
         config = load_config(directory)
         if label_exists(config['accounts'], name):
             raise BackupError('That account label is already configured')
+        root = config.get('backup_root')
+        if root and Path(root).is_dir() and any(p.name.casefold() == name.casefold() and p.name != name for p in Path(root).iterdir()):
+            raise BackupError('A retained archive uses that label with different letter case; use its original spelling or a different label')
         # Do not reassign an existing identity folder by adding a new label.
         path = safe_path(directory, f'keys/{name}.key')
         path.parent.mkdir(exist_ok=True, mode=0o700)
@@ -106,6 +109,25 @@ def enable(directory, name, enabled):
         config = load_config(directory)
         find(config, name)['enabled'] = bool(enabled)
         atomic_json(Path(directory) / 'settings.json', config)
+
+
+def remove(directory, name):
+    """Forget a configured account, leaving all archived media and history alone."""
+    directory = Path(directory)
+    with lock(directory):
+        config = load_config(directory)
+        account = find(config, name)
+        key = safe_path(directory, account['key_file'])
+        config['accounts'] = [a for a in config['accounts'] if a['name'] != name]
+        if not config['accounts']:
+            config['schedule_enabled'] = False
+        # Commit first: a failed save must never strand an account without its key.
+        atomic_json(directory / 'settings.json', config)
+        # Only app-managed keys may be deleted. Custom key paths and keys shared
+        # by another configured account are retained; never unlink settings/auth.
+        shared = any(safe_path(directory, a['key_file']) == key for a in config['accounts'])
+        if not shared and key.parent == safe_path(directory, 'keys') and key.suffix == '.key':
+            key.unlink(missing_ok=True)
 
 
 def test(directory, name):
