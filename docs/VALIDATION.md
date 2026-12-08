@@ -184,3 +184,10 @@ A browser preview using disposable accounts saved Weekly with Monday and Thursda
 A CSS selector hides the weekly fieldset when Daily is selected and reveals it immediately for Weekly. Checked controls remain enabled and submitted while hidden, retaining selections through mode changes and saving. No JavaScript, content-policy relaxation, scheduler changes or settings migration are introduced.
 
 A real disposable-browser check verified Daily hides the fieldset, Weekly reveals it, and selected Monday/Thursday survive switching to Daily, saving, and returning to Weekly. The Daily layout was visually inspected and a screenshot saved separately. The preview tab and tmpfs container were removed. The existing weekly form/validation and request-protection HTTP checks both passed. This presentation-only update does not rerun the full r16 backup/engine suite or add implementation-mirroring unit tests. Final source matching and bundle checksums are verified after packaging. No Erebus settings, accounts or active backups were changed by development.
+
+
+## First public container — 2026-12-08
+
+GitHub published `v0.1.0-beta.1` from commit `73400b34a78f3a8582cdc5d77e0cdb4ef6e0a29b`; its build/test/push workflow passed. The user downloaded `ghcr.io/cozened/immich-local-backup:beta` on Erebus. An independent anonymous manifest request returned HTTP 200 with the same digest: `sha256:6d11a1872e3a5b251505e44f8fd4f1e7f6348d2f813ccd4c46d7444688f7337c`. This confirms public image access; it does not yet confirm registry-based Unraid installation or upgrading the running pilot. The public native template now selects GHCR; the offline prototype template uses a non-XML example suffix to avoid duplicate app discovery. Community Apps submission/review and host reboot persistence remain pending.
+
+The template promotion passed four release-tool checks, sixteen isolated root installer checks, shell syntax validation, and a scan confirming there is exactly one app XML pointing to the public GHCR image. Application/runtime code is unchanged from the published beta.

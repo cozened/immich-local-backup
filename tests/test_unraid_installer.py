@@ -87,7 +87,8 @@ class InstallerTests(unittest.TestCase):
         self.bundle = self.root / "bundle"
         self.bundle.mkdir()
         for name in ("unraid-test.sh", "unraid.xml", "unraid-native.xml"):
-            shutil.copy(Path(__file__).resolve().parents[1] / "packaging" / name, self.bundle / name)
+            source_name = "unraid-pilot.xml.example" if name == "unraid.xml" else name
+            shutil.copy(Path(__file__).resolve().parents[1] / "packaging" / source_name, self.bundle / name)
         (self.bundle / "image.tar").write_text("dummy image, fake Docker only")
         self.env = dict(os.environ)
         fakebin = self.root / "bin"

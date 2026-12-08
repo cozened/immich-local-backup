@@ -9,7 +9,8 @@ mkdir -p "$DEST"
 STAGE=$(mktemp -d)
 trap 'rm -rf -- "$STAGE"' EXIT
 mkdir "$STAGE/$NAME"
-cp "$ROOT/packaging/unraid-test.sh" "$ROOT/packaging/unraid.xml" "$ROOT/packaging/unraid-native.xml" "$STAGE/$NAME/"
+cp "$ROOT/packaging/unraid-test.sh" "$ROOT/packaging/unraid-native.xml" "$STAGE/$NAME/"
+cp "$ROOT/packaging/unraid-pilot.xml.example" "$STAGE/$NAME/unraid.xml"
 cp "$ROOT/docs/UNRAID-TEST.md" "$STAGE/$NAME/START-HERE.md"
 cp "$ROOT/docs/RELEASING.md" "$STAGE/$NAME/NATIVE-UNRAID.md"
 cp "$ROOT/docs/GUI.md" "$STAGE/$NAME/GUI.md"

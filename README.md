@@ -2,7 +2,7 @@
 
 A Docker-first application for verified original photos and videos from remote Immich accounts. Unraid is an optional template using the same image.
 
-**Early beta source, not a stable release.** Originals come first. Albums, database export, full account reconstruction and automatic archive pruning are outside this version.
+**Early beta, not a stable release.** Originals come first. Albums, database export, full account reconstruction and automatic archive pruning are outside this version.
 
 ## Implemented
 
@@ -19,7 +19,13 @@ A Docker-first application for verified original photos and videos from remote I
 
 ## Install
 
-The source is public. A downloadable GHCR image and Community Apps listing have not been published yet; build from source using the commands below. For native Docker-tab setup and registry publication, see [Unraid installation/release instructions](docs/RELEASING.md).
+The source and Linux amd64 container image are public. The current release is [v0.1.0-beta.1](https://github.com/cozened/immich-local-backup/releases/tag/v0.1.0-beta.1):
+
+```bash
+docker pull ghcr.io/cozened/immich-local-backup:beta
+```
+
+For installation through the Unraid Docker tab, see [Unraid installation instructions](docs/UNRAID.md). A Community Apps listing is pending. The source-build route below remains available.
 
 For the self-contained Unraid image/installer bundle, see [direct Unraid pilot](docs/UNRAID-TEST.md).
 
@@ -129,4 +135,4 @@ Engine: [PixelUnion immich-archiver](https://github.com/pixelunioneu/immich-arch
 
 The original application code, documentation and packaging are licensed under **GNU AGPL version 3 only (AGPL-3.0-only)**; see [LICENSE](LICENSE) and [third-party notices](NOTICE.md). The dashboard offers the exact bundled source and license. The source archive includes build inputs and the pinned modified archiver, never runtime keys or backed-up media.
 
-GitHub is the selected source host: `cozened/immich-local-backup`; images use `ghcr.io/cozened/immich-local-backup`. The source repository is public; registry image publication is a separate release step. The workflow tests pushes/PRs and publishes images only for explicit beta releases after tests pass. See [release instructions](docs/RELEASING.md). Before distributing a registry image or claiming a Community Apps listing, finish the documented release checks. Private research artifacts and runtime data are excluded from this repository and prepared source.
+GitHub is the selected source host: `cozened/immich-local-backup`; images use `ghcr.io/cozened/immich-local-backup`. The source repository and beta container image are public. The workflow tests pushes/PRs and publishes images only for explicit beta releases after tests pass. See [release instructions](docs/RELEASING.md). Native registry installation/upgrade on Unraid and Community Apps review remain release checks. Private research artifacts and runtime data are excluded from this repository and prepared source.

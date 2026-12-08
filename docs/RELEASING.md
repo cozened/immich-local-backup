@@ -1,6 +1,10 @@
 # Native Unraid installation and publication
 
-## Test the Docker-tab installation without a registry account
+## Public registry installation
+
+The first beta image is published at `ghcr.io/cozened/immich-local-backup:0.1.0-beta.1` and the moving `:beta` tag. The public [native template](../packaging/unraid-native.xml) uses `:beta`. Follow [Unraid installation](UNRAID.md) for a fresh installation or switching an existing pilot without moving its data. Community Apps submission/review remains pending.
+
+## Optional local-bundle installation
 
 The r17 bundle includes a native Docker template and the locally built image. Extract the full bundle on Unraid, then run:
 
@@ -12,7 +16,7 @@ Choose the dedicated configuration/archive paths and web port. This loads the lo
 
 For a new test, use **Docker → Add Container**, select the `immich-local-backup` template, choose dedicated folders, optionally set your own admin login, and Apply. If an existing installation is running, use a different container name (for example `immich-local-backup-test`), empty dedicated paths and another port such as 8098. Never point two containers at the same config/archive pair. Open WebUI, log in with the selected credentials (username defaults to `admin`), and complete the first-account form. Test the connection, start a supervised backup, then enable the schedule under Settings. The image can prepare new empty root-owned folders, and the app runs under PUID/PGID (99/100 in the Unraid template).
 
-For an existing installation, keep both original paths and the saved dashboard password. Do not create another container with the same name. The bundle's normal `upgrade` command is the simplest migration; the installed native template is available for later Docker GUI edits. Keep the archive and config as a matched pair. A registry-based template is generated only after a real image repository is selected.
+For an existing installation, keep both original paths and the saved dashboard password. Do not create another container with the same name. The bundle's normal `upgrade` command is the simplest migration; the installed native template is available for later Docker GUI edits. Keep the archive and config as a matched pair. The public template uses GHCR; the bundle helper substitutes its local image for offline pilot use.
 
 The optional pilot helper and notification bridge target the normal `immich-local-backup` container name. For a separately named scratch test, operate it through its own WebUI and Unraid Docker controls; do not enable the host bridge or use the helper's run/start/stop commands against that scratch installation.
 
@@ -22,7 +26,7 @@ Set **Admin username** and **Admin password** in the Unraid template. The userna
 
 ## GitHub source and registry
 
-The project owner is `cozened`. The public source repository is `https://github.com/cozened/immich-local-backup` and images use `ghcr.io/cozened/immich-local-backup`. The source is public. Container registry publication and public package visibility remain separate steps; a source repository alone is not an installable registry release.
+The project owner is `cozened`. The public source repository is `https://github.com/cozened/immich-local-backup` and images use `ghcr.io/cozened/immich-local-backup`. The source and first beta image are public; an anonymous registry request matched the digest pulled by the Unraid pilot. A registry-backed Unraid installation/upgrade still needs the supervised check.
 
 Prepare a clean source tree from the development folder:
 
@@ -30,7 +34,7 @@ Prepare a clean source tree from the development folder:
 python3 packaging/release.py prepare \
   --github-owner cozened \
   --image ghcr.io/cozened/immich-local-backup \
-  --version 0.1.0-beta.1
+  --version 0.1.0-beta.2
 ```
 
 This only creates local files in `dist/release/`: `github/` contains curated source, license, workflow and native template, with `ca_profile.xml` at its root; `release.json` describes the version/image/source. Research notes, runtime config, API keys, photos, Git metadata and existing artifacts are excluded. No Codeberg mirror or Docker Hub account is required. The older `--codeberg-owner` option remains available for legacy preparation.
@@ -39,7 +43,7 @@ The output folder must be empty. Preparation does not create repositories, push 
 
 ## Test and publish
 
-The pinned GitHub Actions workflow builds and tests on pushes to main, pull requests and manual runs, without publishing images. Publishing a GitHub beta release tagged, for example, `v0.1.0-beta.1` invokes a separate package-write job using the temporary `GITHUB_TOKEN`. It builds/tests before pushing the version tag and moving `beta` tag. No personal registry token is stored in the workflow.
+The pinned GitHub Actions workflow builds and tests on pushes to main, pull requests and manual runs, without publishing images. Publishing a GitHub beta release tagged, for example, `v0.1.0-beta.2` invokes a separate package-write job using the temporary `GITHUB_TOKEN`. It builds/tests before pushing the version tag and moving `beta` tag. No personal registry token is stored in the workflow.
 
 For equivalent local verification with no push:
 
@@ -59,10 +63,10 @@ GHCR packages initially default to private. Before distributing the public templ
 
 The Docker template points to `:beta`, so Unraid can check the registry for new images and use its normal Update action. The app does not access the Docker socket or update itself. Unattended application of updates remains an Unraid host preference; leave it off during the pilot so updates do not interrupt a family backup. Publishing a new image and applying it on Erebus are separate operations. Stop/pause controls and retained-data checks remain available after replacement.
 
-The notification bridge follows the actual running service image rather than a fixed old pilot image. When the service is stopped, it uses the current container image and the configuration directory's numeric owner for a data-only outbox operation. The helper must be upgraded to r5 when adopting registry-based updates. It does not independently monitor a stopped host or a missed daily backup.
+The notification bridge follows the actual running service image rather than a fixed old pilot image. When the service is stopped, it uses the current container image and the configuration directory's numeric owner for a data-only outbox operation. Use the r17 helper when adopting registry-based updates. It does not independently monitor a stopped host or a missed daily backup.
 
 ## Submit the Community Applications candidate
 
-After the source/image are actually public and tested on Unraid, submit the GitHub repository containing the native template, LICENSE and ca_profile.xml. Scan results must select the registry-backed native template; the legacy local-build helper template is for private pilot installs. Use the CA portal's Validate and Scan steps, then submit it for review. Approval/catalog timing is external and is not guaranteed overnight. Submitting also involves the portal's own terms; the project tooling does not accept them or send messages on your behalf.
+After the source/image are actually public and tested on Unraid, submit the GitHub repository containing the native template, LICENSE and ca_profile.xml. The registry-backed native template is the only app XML in the repository. The legacy local-build helper template is stored as `unraid-pilot.xml.example` and copied as `unraid.xml` only inside offline bundles. Use the CA portal's Validate and Scan steps, then submit it for review. Approval/catalog timing is external and is not guaranteed overnight. Submitting also involves the portal's own terms; the project tooling does not accept them or send messages on your behalf.
 
-Current preparation is not a claim of an approved listing, a live registry image, a configured CI runner, a successful registry push, or an end-to-end native Unraid update. Those require actual account access and the supervised test.
+The first beta release build/test/push succeeded on GitHub, and an anonymous GHCR manifest read matched the image downloaded on Unraid. A registry-based Unraid installation/upgrade, host reboot persistence and Community Apps review still require their own checks.

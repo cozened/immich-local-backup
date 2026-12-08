@@ -1,33 +1,40 @@
-# Optional Unraid setup
+# Unraid installation
 
-The XML uses the same Docker image and needs no User Scripts or Unraid notification plugin. The user reported a successful first Unraid backup. For the current bundled installer, in-place update and optional native notifications, use [the direct pilot instructions](UNRAID-TEST.md).
+The public Linux amd64 image is `ghcr.io/cozened/immich-local-backup:beta`. The versioned first release is `:0.1.0-beta.1`. Community Apps review is still pending; install the template directly for now.
 
-For a fresh Docker-tab installation with browser setup, use the r5 bundle's [native installation instructions](RELEASING.md). The manual route below is optional.
+## New installation
 
-There is no public image or Community Apps listing. Build `immich-local-backup:0.1.0-dev` on Unraid, or export the locally built image and load it there.
-
-1. Create dedicated empty configuration/archive folders using Unraid's share tools. Choose storage policy and enough space. Never select an existing production Immich upload folder.
-2. Make those specific folders writable by UID 99/GID 100. Keep configuration private. If using other IDs, change the template and initialization command together.
-3. Initialize locally from the Unraid terminal, substituting the desired host paths:
+Run in the Unraid terminal as root:
 
 ```bash
-docker run --rm -it --user 99:100 \
-  -v /mnt/user/appdata/immich-local-backup:/config \
-  -v /mnt/user/backups/immich-local-backup:/backups \
-  immich-local-backup:0.1.0-dev init
+mkdir -p /boot/config/plugins/dockerMan/templates-user
+curl --fail --location --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/cozened/immich-local-backup/main/packaging/unraid-native.xml \
+  -o /boot/config/plugins/dockerMan/templates-user/my-immich-local-backup-public.xml
 ```
 
-4. Add `packaging/unraid.xml` through your version's user-template workflow, or create equivalent container settings manually. The local image must exist first; select the same folder mappings and a free status-page port.
-5. Run a manual backup before relying on schedules:
+In **Docker → Add Container**, select the `immich-local-backup` user template. Choose dedicated configuration and archive folders and an available web port (default 8097), then Apply. The image can prepare new empty folders and runs the application as UID 99/GID 100. Choose the archive folder's intended share permissions before backing up; new media follows that destination's permissions. Configuration and keys remain private.
 
-```bash
-docker exec immich-local-backup python -m ilb.entrypoint run
-```
+Open WebUI. The fresh-install login is `admin` / `immich-backup`, or the credentials entered in the Unraid settings. Complete the first-account form with your own Immich URL and API key, test the connection, and start a supervised backup. Enable daily or weekly scheduling under Settings after that first run verifies.
 
-6. Fresh dashboard username: `admin` (existing logins are retained). Display the saved login locally with `docker exec immich-local-backup python -m ilb.entrypoint password`. Custom passwords need at least 4 characters. Configure SMTP in `settings.json` and test:
+For a separate test alongside an existing installation, use a different container name, different empty config/archive folders and another web port. Never run two containers against the same folders. The optional host notification helper targets the normal `immich-local-backup` container name.
 
-```bash
-docker exec immich-local-backup python -m ilb.entrypoint test-email
-```
+## Move an existing pilot to the registry image
 
-The local pilot image does not receive registry update notifications. The [release tooling](RELEASING.md) prepares versioned images and a beta update channel once a registry is selected and publication is completed. Preserve config/archive data when replacing the container. Stop it before moving folders, retain ownership and archive access permissions, and update mappings together. Use TLS or an SSH tunnel when appropriate; do not expose it to the public Internet.
+Wait for the current backup to finish and disable its schedule temporarily. In **Docker → immich-local-backup → Edit**:
+
+1. Change **Repository** to `ghcr.io/cozened/immich-local-backup:beta`.
+2. Keep the existing configuration/archive paths, port, user, extra parameters and environment settings. Leave blank login fields blank to retain the saved login.
+3. Apply, then open WebUI. Confirm accounts and history remain, start a manual backup and check it reaches Verified. Re-enable the schedule afterward.
+
+There is no need to initialize again, move media, or create another container. Existing originals, keys, history and manifests stay in the same bind-mounted folders. The r17 notification helper follows the actual container image and does not need replacing for this switch. Once using the registry image, use Unraid's normal Docker update action; older local-bundle `upgrade` commands intentionally refuse registry-based installations.
+
+The registry image switch has not yet been confirmed on the Unraid pilot. Retain the local r17 image and the existing settings until the supervised check passes.
+
+## Notifications and updates
+
+Configure SMTP in the application, or use the optional Unraid host bridge described in [the pilot instructions](UNRAID-TEST.md). The container alone cannot invoke Unraid's host notifier. Native notification forwarding has been tested on the pilot; reboot persistence still needs confirmation.
+
+The `:beta` tag receives subsequent tested beta releases. Apply updates when no backup is active. The app has no Docker socket and does not update itself. For fixed-version deployment, use `:0.1.0-beta.1` instead. Preserve both configuration and archives before upgrades. Use the WebUI on a trusted LAN or through an HTTPS reverse proxy.
+
+See [native runtime and release details](RELEASING.md), [dashboard instructions](GUI.md), and [validation results](VALIDATION.md).
