@@ -26,7 +26,7 @@ Set **Admin username** and **Admin password** in the Unraid template. The userna
 
 ## GitHub source and registry
 
-The project owner is `cozened`. The public source repository is `https://github.com/cozened/immich-local-backup` and images use `ghcr.io/cozened/immich-local-backup`. The source and first beta image are public; an anonymous registry request matched the digest pulled by the Unraid pilot. A registry-backed Unraid installation/upgrade still needs the supervised check.
+The project owner is `cozened`. The public source repository is `https://github.com/cozened/immich-local-backup` and images use `ghcr.io/cozened/immich-local-backup`. The source and first beta image are public; an anonymous registry request matched the digest pulled by the Unraid pilot. A [fresh Linux VM installation and reboot](FRESH-INSTALL-VM.md) passed with the published image. A registry-backed Unraid installation/upgrade still needs the supervised check.
 
 Prepare a clean source tree from the development folder:
 
