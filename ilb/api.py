@@ -16,11 +16,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class Client:
     def __init__(self, url, key):
-        parsed = urllib.parse.urlsplit(url)
-        if (parsed.scheme not in ("https", "http") or not parsed.hostname
-                or parsed.username or parsed.password or parsed.query or parsed.fragment
-                or parsed.path.rstrip("/") not in ("", "/api")):
-            raise BackupError("Invalid server URL")
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            port = parsed.port  # urlsplit otherwise accepts nonnumeric/out-of-range ports.
+            if (any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url)
+                    or parsed.scheme not in ("https", "http") or not parsed.hostname
+                    or "\\" in parsed.netloc or parsed.username or parsed.password
+                    or parsed.query or parsed.fragment or port == 0
+                    or parsed.path.rstrip("/") not in ("", "/api")):
+                raise ValueError()
+        except (ValueError, UnicodeError):
+            raise BackupError("Invalid server URL. Enter http:// or https:// followed by the full server address and, if needed, a valid port.") from None
         # HTTP must be explicitly selected for a trusted local self-hosted server.
         self.base = url.rstrip("/")
         if not self.base.endswith("/api"):

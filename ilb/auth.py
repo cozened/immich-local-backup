@@ -15,8 +15,9 @@ LOGIN_LIFETIME = 10 * 60
 
 
 class Sessions:
-    def __init__(self, username, password, secure=False, clock=time.monotonic):
+    def __init__(self, username, password, secure=False, clock=time.monotonic, namespace=''):
         self.username, self.password, self.secure, self.clock = username, password, secure, clock
+        self.cookie_name = COOKIE_NAME + ('_' + namespace if namespace else '')
         self.entries = {}
         self.failures = {}
         self.lock = threading.Lock()
@@ -31,7 +32,7 @@ class Sessions:
                 return ''
             cookies = SimpleCookie()
             cookies.load(header)
-            value = cookies[COOKIE_NAME].value
+            value = cookies[self.cookie_name].value
             return value if len(value) == 43 else ''
         except (CookieError, KeyError):
             return ''
@@ -88,8 +89,8 @@ class Sessions:
 
     def cookie(self, value, clear=False):
         cookie = SimpleCookie()
-        cookie[COOKIE_NAME] = value
-        item = cookie[COOKIE_NAME]
+        cookie[self.cookie_name] = value
+        item = cookie[self.cookie_name]
         item['path'] = '/'
         item['httponly'] = True
         item['samesite'] = 'Strict'

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from . import accounts
 from .auth import Sessions
-from .setup import initialize as initialize_web
+from .setup import initialize as initialize_web, dashboard_cookie_namespace
 from .control import job_state, request as request_control
 from .notify import send
 from .runner import database, load_config, lock, run
@@ -81,7 +81,7 @@ footer{color:#91a8a3;font-size:13px;margin-top:28px}details summary{cursor:point
 
 def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiver', source_dir='/usr/share/immich-local-backup', backup_root='/backups', username='admin', secure_cookies=False):
     config_dir = Path(config_dir)
-    sessions = Sessions(username, token, secure=secure_cookies)
+    sessions = Sessions(username, token, secure=secure_cookies, namespace=dashboard_cookie_namespace(config_dir))
     worker_lock = threading.Lock()
     workers = []
     closing = threading.Event()

@@ -4,6 +4,7 @@ import json
 import fcntl
 import os
 import re
+import secrets
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -48,6 +49,25 @@ def credential_lock(directory):
         yield
 
 
+def dashboard_cookie_namespace(directory):
+    """Keep independent installs on one hostname from replacing each other's cookies."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with credential_lock(directory):
+        path = safe_path(directory, 'dashboard-cookie.json')
+        if path.exists():
+            try:
+                namespace = json.loads(private_text(path))['namespace']
+                if not isinstance(namespace, str) or not re.fullmatch(r'[0-9a-f]{32}', namespace):
+                    raise ValueError()
+            except (ValueError, KeyError, TypeError):
+                raise BackupError('Saved dashboard cookie configuration is invalid') from None
+        else:
+            namespace = secrets.token_hex(16)
+            atomic_json(path, {'namespace': namespace})
+        return namespace
+
+
 DEFAULT_DASHBOARD_USERNAME = 'admin'
 DEFAULT_DASHBOARD_PASSWORD = 'immich-backup'
 
@@ -56,7 +76,7 @@ def dashboard_credentials(directory, on_default=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not (directory / 'settings.json').exists():
-        allowed = {'dashboard-token', 'dashboard-auth.json', 'dashboard-auth.lock', 'run.lock', 'keys', 'setup-pending.json', 'history.sqlite', 'history.sqlite-wal', 'history.sqlite-shm'}
+        allowed = {'dashboard-token', 'dashboard-auth.json', 'dashboard-auth.lock', 'dashboard-cookie.json', 'run.lock', 'keys', 'setup-pending.json', 'history.sqlite', 'history.sqlite-wal', 'history.sqlite-shm'}
         if any(p.name not in allowed for p in directory.iterdir()):
             raise BackupError('Configuration folder contains other data; choose an empty dedicated application folder')
     username_override = os.environ.pop('ILB_ADMIN_USERNAME', '')

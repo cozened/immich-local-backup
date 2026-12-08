@@ -16,6 +16,7 @@ from ilb.setup import dashboard_credentials, dashboard_token, initialize, saved_
 from ilb.storage import BackupError, atomic_json, private_text
 from ilb.runner import lock
 from ilb.web import make_server
+from ilb.api import Client
 from tests.http_session import login_cookie, request, sign_in
 
 
@@ -229,6 +230,75 @@ class SetupTests(unittest.TestCase):
             self.assertIn('John Doe', page)
             self.assertNotIn('private-key', page)
             self.assertNotIn(self.token, page)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_malformed_server_urls_keep_setup_authenticated_and_save_nothing(self):
+        server = make_server(self.config, self.token, ('127.0.0.1', 0), backup_root=self.archive, username='backup')
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f'http://127.0.0.1:{server.server_port}'
+            cookie = login_cookie(base, 'backup', self.token)
+            headers = {'Cookie': cookie, 'Origin': base}
+            page = request(base, '/', headers=headers)[1]
+            csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
+            for url in ('', 'example.invalid', 'https://', 'ftp://example.invalid',
+                        'https://[broken', 'https://example.invalid:wrong',
+                        'https://example.invalid:65536', 'https://example.invalid:0',
+                        'https://exa mple.invalid', 'https://example.invalid\\other',
+                        'https://example.invalid/?key=private-key'):
+                with self.subTest(url=url):
+                    code, page, response = request(base, '/setup/save', {
+                        'csrf': csrf, 'name': 'John Doe', 'url': url, 'key': 'private-key'}, headers)
+                    self.assertEqual(code, 409)
+                    self.assertIn('Invalid server URL', page)
+                    self.assertNotIn('private-key', page)
+                    self.assertNotIn('Set-Cookie', response)
+                    self.assertEqual(request(base, '/', headers=headers)[0], 200)
+                    self.assertFalse((self.config / 'settings.json').exists())
+                    self.assertFalse((self.config / 'keys').exists())
+                    self.assertFalse((self.archive / '.immich-local-backup').exists())
+            # Users can correct the form in the same session, including local URLs.
+            for url in ('http://immich:2283', 'http://127.0.0.1:2283', 'http://[::1]:2283/api'):
+                Client(url, 'validation-only')
+            self.assertEqual(request(base, '/setup/save', {'csrf': csrf, 'name': 'John Doe',
+                'url': 'https://example.invalid', 'key': 'private-key'}, headers)[0], 303)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_missing_domain_suffix_connection_error_keeps_the_saved_account_and_session(self):
+        server = make_server(self.config, self.token, ('127.0.0.1', 0), backup_root=self.archive, username='backup')
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f'http://127.0.0.1:{server.server_port}'
+            cookie = login_cookie(base, 'backup', self.token)
+            headers = {'Cookie': cookie, 'Origin': base}
+            page = request(base, '/', headers=headers)[1]
+            csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
+            # Missing .eu is syntactically valid; setup deliberately makes no API request.
+            with patch.object(Client, 'request', side_effect=AssertionError('Setup contacted the API')):
+                self.assertEqual(request(base, '/setup/save', {'csrf': csrf, 'name': 'John Doe',
+                    'url': 'https://x.pixelunion', 'key': 'private-key'}, headers)[0], 303)
+            saved = (self.config / 'settings.json').read_bytes()
+            real_open = urllib.request.OpenerDirector.open
+            def unreachable(opener, req, *args, **kwargs):
+                if req.full_url.startswith('https://x.pixelunion/api/'):
+                    raise urllib.error.URLError('synthetic DNS failure; private-key')
+                return real_open(opener, req, *args, **kwargs)
+            with patch.object(urllib.request.OpenerDirector, 'open', unreachable), patch('ilb.api.time.sleep'):
+                code, page, response = request(base, '/accounts/test', {'csrf': csrf, 'name': 'John Doe'}, headers)
+            self.assertEqual(code, 409)
+            self.assertIn('connection', page)
+            self.assertNotIn('private-key', page)
+            self.assertNotIn('Set-Cookie', response)
+            self.assertEqual(request(base, '/accounts', headers=headers)[0], 200)
+            self.assertEqual((self.config / 'settings.json').read_bytes(), saved)
         finally:
             server.shutdown()
             server.server_close()

@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 import base64
+import http.cookiejar
 import re
 import tempfile
 import threading
 import unittest
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
 from ilb.auth import COOKIE_NAME, LOGIN_LIFETIME, SESSION_IDLE, SESSION_LIFETIME, Sessions
 from ilb.web import make_server
+from ilb.setup import dashboard_cookie_namespace
 from tests.http_session import login_cookie, request, sign_in
 
 
@@ -131,6 +135,52 @@ class LoginTests(unittest.TestCase):
 
 
 class SessionStoreTests(unittest.TestCase):
+    def test_two_installs_on_one_hostname_keep_independent_browser_sessions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            servers, threads = [], []
+            try:
+                configs = [Path(temporary) / 'main', Path(temporary) / 'test']
+                for config in configs:
+                    server = make_server(config, 'abcd', ('127.0.0.1', 0))
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    servers.append(server)
+                    threads.append(thread)
+                namespaces = [dashboard_cookie_namespace(config) for config in configs]
+                self.assertNotEqual(*namespaces)
+                for config, namespace in zip(configs, namespaces):
+                    self.assertEqual(dashboard_cookie_namespace(config), namespace)
+                    self.assertEqual((config / 'dashboard-cookie.json').stat().st_mode & 0o777, 0o600)
+                jar = http.cookiejar.CookieJar()
+                opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+                bases = [f'http://127.0.0.1:{server.server_port}' for server in servers]
+                for base in bases:
+                    with opener.open(base + '/login') as response:
+                        page = response.read().decode()
+                    csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+                    data = urllib.parse.urlencode({'username': 'admin', 'password': 'abcd', 'csrf': csrf}).encode()
+                    with opener.open(urllib.request.Request(base + '/login', data)) as response:
+                        self.assertEqual(response.geturl(), base + '/')
+                for _ in range(3):
+                    for base in bases:
+                        with opener.open(base + '/') as response:
+                            self.assertEqual(response.geturl(), base + '/')
+                            self.assertIn('Sign out', response.read().decode())
+                self.assertEqual(len(jar), 2)
+                with opener.open(bases[0] + '/') as response:
+                    csrf = re.search(r'name="csrf" value="([^"]+)"', response.read().decode()).group(1)
+                data = urllib.parse.urlencode({'csrf': csrf}).encode()
+                with opener.open(urllib.request.Request(bases[0] + '/logout', data)) as response:
+                    self.assertEqual(response.geturl(), bases[0] + '/login')
+                with opener.open(bases[1] + '/') as response:
+                    self.assertEqual(response.geturl(), bases[1] + '/')
+            finally:
+                for server in servers:
+                    server.shutdown()
+                    server.server_close()
+                for thread in threads:
+                    thread.join()
+
     def test_restart_discards_sessions_and_ignores_malformed_cookies(self):
         sessions = Sessions('admin', 'abcd')
         cookie, _ = sessions.issue(authenticated=True)
