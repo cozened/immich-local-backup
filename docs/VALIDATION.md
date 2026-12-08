@@ -208,4 +208,4 @@ Three new HTTP regression tests cover malformed-URL correction in the same sessi
 
 Candidate verification log: `/tmp/ilb-beta2-url-session-verify.log`; parallel-container log: `/tmp/ilb-parallel-container-smoke.log`. These local checks built `ghcr.io/cozened/immich-local-backup:0.1.0-beta.2` without pushing it. Publishing its GitHub release runs the build/tests again before publishing the versioned image and moving the public `:beta` channel. Older beta.1 installations need a separate/private browser window for parallel dashboards until upgraded.
 
-The user confirmed the existing Erebus installation completed a registry-image backup as Verified and received its automatic success notification. Fresh installation through Unraid Docker Manager remains under test; no Unraid reboot or Community Apps approval is claimed.
+The user confirmed the existing Erebus installation completed a registry-image backup as Verified and received its automatic success notification. The user subsequently confirmed the separate fresh installation through Unraid Docker Manager also completed a Verified backup. No Unraid reboot or Community Apps approval is claimed.

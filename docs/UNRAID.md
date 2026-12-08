@@ -29,7 +29,7 @@ Wait for the current backup to finish and disable its schedule temporarily. In *
 
 There is no need to initialize again, move media, or create another container. Existing originals, keys, history and manifests stay in the same bind-mounted folders. The r17 notification helper follows the actual container image and does not need replacing for this switch. Once using the registry image, use Unraid's normal Docker update action; older local-bundle `upgrade` commands intentionally refuse registry-based installations.
 
-The user confirmed that switching the existing Unraid pilot to the registry image preserved history and completed a Verified backup with its success notification. A fresh installation through the Unraid Docker UI is still under test. Retain your old image and settings until your own supervised upgrade check passes.
+The user confirmed that switching the existing Unraid pilot to the registry image preserved history and completed a Verified backup with its success notification. The user also confirmed a separate fresh installation through the Unraid Docker UI completed a Verified backup. Retain your old image and settings until your own supervised upgrade check passes.
 
 ## Notifications and updates
 
