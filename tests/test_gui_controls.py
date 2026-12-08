@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import base64
 import contextlib
 import io
 import json
@@ -25,6 +24,7 @@ from ilb.storage import BackupError, atomic_json, hashes, private_text
 from ilb.unraid import pending
 from ilb.web import make_server
 from tests.test_mvp import FakeImmich, uid
+from tests.http_session import login_cookie
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -52,9 +52,9 @@ class GuiControlTests(unittest.TestCase):
         self.media = self.root / 'archive'
         self.media.mkdir()
         (self.media / '.immich-local-backup').write_text('marker')
-        (self.cfg / 'keys/tomas.key').write_text('key-tomas')
-        (self.cfg / 'keys/tomas.key').chmod(0o600)
-        self.config = {'accounts': [{'name': 'tomas', 'url': 'https://example.invalid', 'key_file': 'keys/tomas.key'}],
+        (self.cfg / 'keys/john.key').write_text('key-john')
+        (self.cfg / 'keys/john.key').chmod(0o600)
+        self.config = {'accounts': [{'name': 'john', 'url': 'https://example.invalid', 'key_file': 'keys/john.key'}],
                        'backup_root': str(self.media), 'destination_id': 'marker', 'minimum_free_bytes': 0,
                        'schedule_enabled': False, 'daily_at': '03:00', 'timezone': 'Atlantic/Reykjavik',
                        'unraid': {'enabled': True}}
@@ -77,12 +77,12 @@ class GuiControlTests(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.url = f'http://127.0.0.1:{self.server.server_port}'
-        self.auth = 'Basic ' + base64.b64encode(b'backup:dashboard-private').decode()
+        self.auth = login_cookie(self.url, 'admin', 'dashboard-private')
         _, page, _ = self.http('/')
         self.csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
 
     def http(self, route, data=None, *, auth=True, headers=None, raw=None):
-        h = {'Authorization': self.auth} if auth else {}
+        h = {'Cookie': self.auth} if auth else {}
         if data is not None:
             raw = urllib.parse.urlencode(data).encode()
             h['Content-Type'] = 'application/x-www-form-urlencoded'
@@ -100,18 +100,18 @@ class GuiControlTests(unittest.TestCase):
 
     def test_auth_csrf_origins_sizes_and_never_echo_keys(self):
         self.web()
-        self.assertEqual(self.http('/accounts', auth=False)[0], 401)
-        self.assertEqual(self.http('/accounts/add', {'name': 'gigja', 'key': 'must-not-leak'}, auth=False)[0], 401)
-        code, page, _ = self.http('/accounts/add', {'name': 'gigja', 'key': 'must-not-leak'})
+        self.assertEqual(self.http('/accounts', auth=False)[0], 303)
+        self.assertEqual(self.http('/accounts/add', {'name': 'jane', 'key': 'must-not-leak'}, auth=False)[0], 303)
+        code, page, _ = self.http('/accounts/add', {'name': 'jane', 'key': 'must-not-leak'})
         self.assertEqual(code, 403)
         self.assertNotIn('must-not-leak', page)
         self.assertEqual(self.http('/jobs/start', {'csrf': self.csrf}, headers={'Origin': 'https://evil.invalid'})[0], 403)
         self.assertEqual(self.http('/accounts/add', raw=b'x' * 17000, headers={'Content-Type': 'application/x-www-form-urlencoded'})[0], 413)
         self.assertEqual(self.http('/accounts/add', raw=b'{}', headers={'Content-Type': 'application/json'})[0], 415)
-        for path in ('/', '/accounts', '/settings'):
+        for path in ('/', '/accounts', '/settings', '/about'):
             code, page, headers = self.http(path)
             self.assertEqual(code, 200)
-            self.assertNotIn('key-tomas', page)
+            self.assertNotIn('key-john', page)
             self.assertNotIn('dashboard-private', page)
             self.assertIn("form-action 'self'", headers['Content-Security-Policy'])
             self.assertEqual(headers["Referrer-Policy"], "same-origin")
@@ -121,43 +121,45 @@ class GuiControlTests(unittest.TestCase):
             self.config['accounts'][0]['url'] = source.url
             self.save()
             self.web()
-            self.assertEqual(self.post('/accounts/add', name='jonthor', url=source.url, key='private-jonthor')[0], 303)
-            self.assertEqual(private_text(self.cfg / 'keys/jonthor.key'), 'private-jonthor')
-            self.assertEqual((self.cfg / 'keys/jonthor.key').stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.post('/accounts/add', name='John Doe', url=source.url, key='private-alex')[0], 303)
+            self.assertEqual(private_text(self.cfg / 'keys/John Doe.key'), 'private-alex')
+            self.assertEqual((self.cfg / 'keys/John Doe.key').stat().st_mode & 0o777, 0o600)
             page = self.http('/accounts')[1]
-            self.assertIn('jonthor', page)
-            self.assertNotIn('private-jonthor', page)
-            self.assertEqual(self.post('/accounts/enable', name='jonthor', enabled='false')[0], 303)
+            self.assertIn('John Doe', page)
+            self.assertNotIn('private-alex', page)
+            self.assertEqual(self.post('/accounts/add', name='john doe', url=source.url, key='duplicate-private')[0], 409)
+            self.assertFalse((self.cfg / 'keys/john doe.key').exists())
+            self.assertEqual(self.post('/accounts/enable', name='John Doe', enabled='false')[0], 303)
             saved = json.loads((self.cfg / 'settings.json').read_text())
             self.assertFalse(saved['accounts'][1]['enabled'])
-            sentinel = self.media / 'tomas/2020/photo.jpg'
+            sentinel = self.media / 'john/2020/photo.jpg'
             sentinel.parent.mkdir(parents=True)
             sentinel.write_bytes(b'keep original')
-            atomic_json(self.media / 'tomas/.ilb/identity.json', {'server': Client(source.url, 'x').base, 'user_id': uid('key-tomas')})
-            self.assertEqual(self.post('/accounts/key', name='tomas', key='someone-else')[0], 409)
-            self.assertEqual(private_text(self.cfg / 'keys/tomas.key'), 'key-tomas')
+            atomic_json(self.media / 'john/.ilb/identity.json', {'server': Client(source.url, 'x').base, 'user_id': uid('key-john')})
+            self.assertEqual(self.post('/accounts/key', name='john', key='someone-else')[0], 409)
+            self.assertEqual(private_text(self.cfg / 'keys/john.key'), 'key-john')
             self.assertEqual(sentinel.read_bytes(), b'keep original')
             # An actual rotated key resolves to the same stable user ID.
-            with patch('ilb.accounts.Client.identity', return_value=uid('key-tomas')):
-                self.assertEqual(self.post('/accounts/key', name='tomas', key='rotated-private')[0], 303)
-            self.assertEqual(private_text(self.cfg / 'keys/tomas.key'), 'rotated-private')
+            with patch('ilb.accounts.Client.identity', return_value=uid('key-john')):
+                self.assertEqual(self.post('/accounts/key', name='john', key='rotated-private')[0], 303)
+            self.assertEqual(private_text(self.cfg / 'keys/john.key'), 'rotated-private')
             self.assertNotIn('rotated-private', self.http('/accounts')[1])
 
     def test_account_validation_failures_do_not_save_keys(self):
         self.web()
-        for name, url in (('../escape', 'https://example.invalid'), ('tomas', 'https://example.invalid'), ('gigja', 'https://example.invalid/?key=secret')):
+        for name, url in (('../escape', 'https://example.invalid'), ('john', 'https://example.invalid'), ('jane', 'https://example.invalid/?key=secret')):
             code, page, _ = self.post('/accounts/add', name=name, url=url, key='new-private-key')
             self.assertEqual(code, 409)
             self.assertNotIn('new-private-key', page)
         self.assertEqual(len(json.loads((self.cfg / 'settings.json').read_text())['accounts']), 1)
-        self.assertFalse((self.cfg / 'keys/gigja.key').exists())
+        self.assertFalse((self.cfg / 'keys/jane.key').exists())
 
     def test_busy_configuration_changes_refused_and_schedule_validation(self):
         self.web()
         original = (self.cfg / 'settings.json').read_bytes()
         with lock(self.cfg):
-            self.assertEqual(self.post('/accounts/add', name='gigja', url='https://example.invalid', key='private')[0], 409)
-            self.assertEqual(self.post('/accounts/enable', name='tomas', enabled='false')[0], 409)
+            self.assertEqual(self.post('/accounts/add', name='jane', url='https://example.invalid', key='private')[0], 409)
+            self.assertEqual(self.post('/accounts/enable', name='john', enabled='false')[0], 409)
             self.assertEqual(self.post('/settings/save', daily_at='04:00', timezone='UTC')[0], 409)
             self.assertEqual(self.post('/jobs/start')[0], 409)
         self.assertEqual((self.cfg / 'settings.json').read_bytes(), original)
@@ -167,6 +169,8 @@ class GuiControlTests(unittest.TestCase):
         saved = json.loads((self.cfg / 'settings.json').read_text())
         self.assertEqual(saved['daily_at'], '04:30')
         self.assertTrue(saved['schedule_enabled'])
+        self.assertIn('content="30;url=/"', self.http('/')[1])
+        self.assertNotIn('http-equiv="refresh"', self.http('/settings')[1])
         self.assertFalse(saved['unraid']['notify_success'])
         self.assertEqual(self.post('/settings/test-notification')[0], 303)
         self.assertEqual(list(pending(self.cfg))[0][1]['kind'], 'test')
@@ -176,7 +180,7 @@ class GuiControlTests(unittest.TestCase):
             self.config['accounts'][0]['url'] = source.url
             self.save()
             self.web()
-            code, _, headers = self.http('/accounts/test', {'csrf': self.csrf, 'name': 'tomas'}, headers={'Origin': self.url})
+            code, _, headers = self.http('/accounts/test', {'csrf': self.csrf, 'name': 'john'}, headers={'Origin': self.url})
             self.assertEqual(code, 303)
             self.assertEqual(headers['Location'], '/accounts?message=connection')
             code, page, _ = self.http(headers['Location'])
@@ -184,6 +188,29 @@ class GuiControlTests(unittest.TestCase):
             self.assertIn('Original-download access will be checked during backup', page)
             self.assertEqual(source.downloads, 0)
             self.assertTrue(all(p in ('/api/users/me', '/api/search/metadata') for _, p in source.requests))
+
+    def test_weekly_schedule_form_saves_days_and_rejects_incomplete_settings(self):
+        self.web()
+        base = dict(daily_at='04:30', timezone='Atlantic/Reykjavik', schedule_enabled='on', schedule_frequency='weekly')
+        original = (self.cfg / 'settings.json').read_bytes()
+        self.assertEqual(self.post('/settings/save', **base)[0], 409)
+        self.assertEqual((self.cfg / 'settings.json').read_bytes(), original)
+        self.assertEqual(self.post('/settings/save', **{**base, 'schedule_frequency': 'unknown'})[0], 409)
+        self.assertEqual(self.post('/settings/save', **base, weekday_0='on', weekday_3='on')[0], 303)
+        saved = json.loads((self.cfg / 'settings.json').read_text())
+        self.assertEqual(saved['schedule_days'], [0, 3])
+        self.assertEqual(saved['schedule_frequency'], 'weekly')
+        page = self.http('/settings')[1]
+        self.assertIn('<option value="weekly" selected>', page)
+        self.assertIn('name="weekday_0" checked', page)
+        self.assertIn('name="weekday_3" checked', page)
+        self.assertNotIn('name="weekday_1" checked', page)
+        self.assertIn('Weekly: Monday, Thursday', self.http('/')[1])
+        self.assertNotIn('http-equiv="refresh"', page)
+        self.assertEqual(self.post('/settings/save', **base, **{f'weekday_{day}': 'on' for day in range(7)})[0], 303)
+        self.assertEqual(json.loads((self.cfg / 'settings.json').read_text())['schedule_days'], list(range(7)))
+        self.assertEqual(self.post('/settings/save', **{**base, 'schedule_frequency': 'daily'})[0], 303)
+        self.assertEqual(json.loads((self.cfg / 'settings.json').read_text())['schedule_frequency'], 'daily')
 
     def test_gui_job_pause_resume_stop_and_restart_preserve_downloaded_bytes(self):
         engine = self.root / 'engine'
@@ -194,7 +221,7 @@ class GuiControlTests(unittest.TestCase):
             self.save()
             self.web(str(engine))
             self.assertEqual(self.post('/jobs/start')[0], 303)
-            target = self.media / 'tomas/saved.part'
+            target = self.media / 'john/saved.part'
             wait_for(lambda: target.exists() and target.stat().st_size >= 100)
             state = job_state(self.cfg)
             self.assertEqual(self.post('/jobs/start')[0], 409)
@@ -216,7 +243,8 @@ class GuiControlTests(unittest.TestCase):
                 wait_for(lambda: db.execute('SELECT status FROM runs ORDER BY started DESC LIMIT 1').fetchone()[0] == 'stopped')
             self.assertTrue(target.exists())
             self.assertGreater(target.stat().st_size, 0)
-            self.assertIn('stopped', [event['kind'] for _, event in pending(self.cfg)])
+            events = wait_for(lambda: [event for _, event in pending(self.cfg) if event['kind'] == 'stopped'])
+            self.assertEqual(events[0]['run_id'], state['run'])
             self.assertEqual(self.post('/jobs/resume', run=state['run'])[0], 409)
             wait_for(lambda: self.post('/jobs/start')[0] == 303)
             wait_for(lambda: job_state(self.cfg)['run'] != state['run'])
@@ -314,16 +342,16 @@ class GuiControlTests(unittest.TestCase):
             process = subprocess.Popen([sys.executable, '-m', 'ilb', '--config', str(self.cfg), '--engine', str(engine), 'serve'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 self.url = 'http://127.0.0.1:8080'
-                self.auth = 'Basic ' + base64.b64encode(b'backup:dashboard-private').decode()
                 def ready():
                     try:
+                        self.auth = login_cookie(self.url, 'backup', 'dashboard-private')
                         return self.http('/')[1]
                     except OSError:
                         return None
                 page = wait_for(ready)
                 self.csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
                 self.assertEqual(self.post('/jobs/start')[0], 303)
-                partial = self.media / 'tomas/retained.part'
+                partial = self.media / 'john/retained.part'
                 wait_for(lambda: partial.exists() and partial.stat().st_size > 0)
                 state = job_state(self.cfg)
                 self.assertEqual(self.post('/jobs/pause', run=state['run'])[0], 303)
@@ -354,5 +382,5 @@ class GuiControlTests(unittest.TestCase):
             page = self.http('/')[1]
             self.assertIn('Verified', page)
             self.assertIn('3 originals', page)
-            self.assertNotIn('key-tomas', page)
+            self.assertNotIn('key-john', page)
             self.assertEqual(len(json.loads((self.cfg / 'settings.json').read_text())['accounts']), 1)

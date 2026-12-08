@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Host-side native template smoke test; uses only disposable tmpfs storage."""
 import argparse
-import base64
 import json
 import re
 import shlex
@@ -18,7 +17,7 @@ import xml.etree.ElementTree as ET
 
 def smoke(image, auto_login=False):
     name = 'ilb-native-test-' + uuid.uuid4().hex[:12]
-    username, password, key = 'synthetic-admin', 'synthetic-native-password', 'synthetic-api-key-never-uploaded'
+    username, password, key = 'synthetic-admin', 'abcd', 'synthetic-api-key-never-uploaded'
     template = Path(__file__).resolve().parents[1] / 'packaging/unraid-native.xml'
     flags = shlex.split(ET.parse(template).getroot().findtext('ExtraParams'))
     def docker(*args):
@@ -36,15 +35,19 @@ def smoke(image, auto_login=False):
         started = True
         binding = json.loads(docker('inspect', '--format', '{{json .NetworkSettings.Ports}}', name))['8080/tcp'][0]
         base = 'http://127.0.0.1:' + binding['HostPort']
-        authorization = ''
+        cookie = ''
         def request(path, values=None, authenticated=True):
-            headers = {'Authorization': authorization} if authenticated else {}
+            nonlocal cookie
+            headers = {'Cookie': cookie} if authenticated else {}
             if values is not None:
                 headers.update({'Content-Type': 'application/x-www-form-urlencoded', 'Origin': base})
             req = urllib.request.Request(base + path, data=urllib.parse.urlencode(values).encode() if values is not None else None, headers=headers)
             try: response = opener.open(req, timeout=3)
             except urllib.error.HTTPError as exc: response = exc
-            with response: return response.status, response.read().decode(), response.headers
+            with response:
+                if authenticated and response.headers.get('Set-Cookie'):
+                    cookie = response.headers['Set-Cookie'].split(';', 1)[0]
+                return response.status, response.read().decode(), response.headers
         deadline = time.monotonic() + 15
         while True:
             try:
@@ -53,17 +56,24 @@ def smoke(image, auto_login=False):
             if time.monotonic() > deadline: raise AssertionError('Native startup did not become healthy')
             time.sleep(.1)
         if auto_login:
-            username = 'backup'
+            username = 'admin'
             password = docker('exec', '--user', '99:100', name, 'python', '-c', "from ilb.setup import saved_credentials; print(saved_credentials('/config')[1])")
             assert password == 'immich-backup'
             logs = docker('logs', name)
             assert 'Default password: ' + password in logs
             shown = docker('exec', name, 'python', '-m', 'ilb.entrypoint', 'password')
             assert username in shown and password in shown
-        authorization = 'Basic ' + base64.b64encode((username + ':' + password).encode()).decode()
-        assert request('/', authenticated=False)[0] == 401
+        code, _, headers = request('/', authenticated=False)
+        assert code == 303 and headers['Location'] == '/login' and not headers.get('WWW-Authenticate')
+        code, page, _ = request('/login')
+        assert code == 200 and 'autocomplete="current-password"' in page and 'autocomplete="username"' in page
+        csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
+        assert request('/login', {'username': username, 'password': password, 'csrf': csrf})[0] == 303
         code, page, _ = request('/')
         assert code == 200 and 'Connect your photo library' in page
+        code, about, _ = request('/about')
+        assert code == 200 and 'immich-archiver by PixelUnion' in about
+        assert '/pixelunioneu/immich-archiver/commit/' in about and 'Immich database' in about
         csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
         code, _, headers = request('/setup/save', {'csrf': csrf, 'name': 'synthetic', 'url': 'https://example.invalid', 'key': key})
         assert code == 303 and headers['Location'] == '/accounts?message=setup'
@@ -77,6 +87,7 @@ assert (c/a['key_file']).stat().st_mode & 0o777 == 0o600
 login=c/'dashboard-auth.json' if (c/'dashboard-auth.json').exists() else c/'dashboard-token'
 assert login.stat().st_mode & 0o777 == 0o600
 assert c.stat().st_uid == 99 and pathlib.Path('/backups').stat().st_uid == 99
+assert c.stat().st_mode & 0o777 == 0o700 and pathlib.Path('/backups').stat().st_mode & 0o777 == 0o755
 assert pathlib.Path('/backups/.immich-local-backup').read_text().strip() == s['destination_id']
 found=False
 for p in pathlib.Path('/proc').glob('[0-9]*'):
@@ -94,6 +105,10 @@ print('Application UID/GID, zero effective capabilities, private keys and disabl
         assert key not in logs
         if not auto_login: assert password not in logs
         else: assert logs.count('Default password: ' + password) == 1
+        code, page, _ = request('/')
+        csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
+        assert request('/logout', {'csrf': csrf})[0] == 303
+        assert request('/')[0] == 303
         docker('stop', '--time', '8', name)
         code = int(docker('inspect', '--format', '{{.State.ExitCode}}', name))
         assert code == 130, f'Expected graceful SIGTERM handling, got exit {code}'

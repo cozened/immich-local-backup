@@ -34,7 +34,7 @@ class ProgressNotificationTests(unittest.TestCase):
         (archive / 'link').symlink_to('/etc/passwd')
         self.assertEqual(local_counts(archive), {'local_files': 1, 'local_bytes': 3, 'partial_files': 1, 'partial_bytes': 5})
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            progress = Progress(self.root, 'run', 'tomas')
+            progress = Progress(self.root, 'run', 'john')
             progress.update('downloading', **local_counts(archive))
         event = json.loads((self.root / 'progress.json').read_text())
         self.assertEqual(event['local_files'], 1)
@@ -48,7 +48,7 @@ class ProgressNotificationTests(unittest.TestCase):
         destination = self.root / 'media'
         destination.mkdir()
         with contextlib.redirect_stdout(io.StringIO()):
-            progress = Progress(self.root, 'r1', 'tomas')
+            progress = Progress(self.root, 'r1', 'john')
             run_engine(str(engine), {'url': 'https://example.invalid'}, 'hidden-key', destination, 5, progress, interval=0.05)
         event = json.loads((self.root / 'progress.json').read_text())
         self.assertEqual(event['partial_files'], 1)
@@ -80,14 +80,14 @@ class ProgressNotificationTests(unittest.TestCase):
         config_dir = self.root / 'config'
         config_dir.mkdir()
         (config_dir / 'keys').mkdir()
-        (config_dir / 'keys/tomas.key').write_text('old-key')
-        config = {'accounts': [{'name': 'tomas', 'url': 'https://example.invalid', 'key_file': 'keys/tomas.key'}], 'unraid': {'enabled': True}}
+        (config_dir / 'keys/john.key').write_text('old-key')
+        config = {'accounts': [{'name': 'john', 'url': 'https://example.invalid', 'key_file': 'keys/john.key'}], 'unraid': {'enabled': True}}
         atomic_json(config_dir / 'settings.json', config)
         return config_dir, config
 
     def test_success_queues_notice_failure_queues_alert_and_no_duplicate_after_ack(self):
         directory, config = self.config()
-        with patch('ilb.runner.archive_account', return_value={'account': 'tomas', 'status': 'verified'}), contextlib.redirect_stdout(io.StringIO()):
+        with patch('ilb.runner.archive_account', return_value={'account': 'john', 'status': 'verified'}), contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(run(directory, 'unused'))
         ident, event = list(pending(directory))[0]
         self.assertEqual(event['kind'], 'verified')
@@ -98,26 +98,26 @@ class ProgressNotificationTests(unittest.TestCase):
 
     def test_add_account_preserves_old_key_and_archive_settings(self):
         directory, config = self.config()
-        with patch('builtins.input', side_effect=['gigja', '']), patch('getpass.getpass', return_value='new-key'), contextlib.redirect_stdout(io.StringIO()):
+        with patch('builtins.input', side_effect=['John Doe', '']), patch('getpass.getpass', return_value='new-key'), contextlib.redirect_stdout(io.StringIO()):
             add_account(directory)
         updated = json.loads((directory / 'settings.json').read_text())
         self.assertEqual(updated['accounts'][0], config['accounts'][0])
         self.assertEqual(updated['unraid'], config['unraid'])
-        self.assertEqual((directory / 'keys/tomas.key').read_text(), 'old-key')
-        self.assertEqual(private_text(directory / 'keys/gigja.key'), 'new-key')
+        self.assertEqual((directory / 'keys/john.key').read_text(), 'old-key')
+        self.assertEqual(private_text(directory / 'keys/John Doe.key'), 'new-key')
         with lock(directory), patch('builtins.input') as prompt:
             with self.assertRaisesRegex(BackupError, 'Another backup'):
                 add_account(directory)
             prompt.assert_not_called()
-        with patch('builtins.input', return_value='tomas'):
+        with patch('builtins.input', return_value='john'):
             with self.assertRaisesRegex(BackupError, 'unique'):
                 add_account(directory)
 
     def test_add_account_rolls_back_new_key_when_config_commit_fails(self):
         directory, _ = self.config()
         original = (directory / 'settings.json').read_bytes()
-        with patch('builtins.input', side_effect=['gigja', '']), patch('getpass.getpass', return_value='new-key'), patch('ilb.__main__.atomic_json', side_effect=OSError('disk full')):
+        with patch('builtins.input', side_effect=['jane', '']), patch('getpass.getpass', return_value='new-key'), patch('ilb.__main__.atomic_json', side_effect=OSError('disk full')):
             with self.assertRaises(OSError):
                 add_account(directory)
-        self.assertFalse((directory / 'keys/gigja.key').exists())
+        self.assertFalse((directory / 'keys/jane.key').exists())
         self.assertEqual((directory / 'settings.json').read_bytes(), original)

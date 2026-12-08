@@ -5,7 +5,6 @@ import fcntl
 import hashlib
 import json
 import os
-import re
 import shutil
 import signal
 import sqlite3
@@ -13,13 +12,14 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from .api import Client, signature
+from .labels import valid_label
+from .schedule import due, validate_schedule
 from .progress import Progress, local_counts
 from .control import CURRENT, Controller, BackupStopped, checkpoint
 from .notify import send
-from .storage import BackupError, atomic_json, private_text, safe_path, verify_archive, reconcile_incomplete
+from .storage import BackupError, archive_directory, atomic_json, private_text, safe_path, verify_archive, reconcile_incomplete
 
 
 def utcnow():
@@ -30,14 +30,12 @@ def load_config(directory):
     config = json.loads((Path(directory) / "settings.json").read_text())
     accounts = config["accounts"]
     ids = [a["name"] for a in accounts]
-    if not ids or len(ids) != len(set(ids)) or not all(re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", n) for n in ids):
-        raise BackupError("Account names must be unique lowercase folder names")
+    if not ids or not all(valid_label(n) for n in ids) or len(ids) != len({n.casefold() for n in ids}):
+        raise BackupError("Account labels must be valid folder names and unique regardless of letter case")
     for account in accounts:
         safe_path(directory, account["key_file"])
         Client(account["url"], "validation-only")
-    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", config.get("daily_at", "03:00")):
-        raise BackupError("daily_at must be HH:MM")
-    ZoneInfo(config.get("timezone", "UTC"))
+    validate_schedule(config)
     return config
 
 
@@ -77,7 +75,8 @@ def run_engine(engine, account, key, destination, timeout, progress=None, interv
     # stdout may contain filenames or arbitrary server messages. Do not persist it
     # until there is a structured redacted event protocol from the engine.
     process = subprocess.Popen([engine, "--concurrency", "2", "--retries", "3", "--refresh-sidecars"],
-                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                               umask=0o777 ^ (Path(destination).stat().st_mode & 0o777))
     try:
         deadline = time.monotonic() + timeout
         next_report = time.monotonic() + interval
@@ -122,7 +121,7 @@ def archive_account(config, config_dir, account, engine, run_id):
     root = check_destination(config)
     name = account["name"]
     destination = safe_path(root, name)
-    destination.mkdir(exist_ok=True, mode=0o700)
+    archive_directory(destination)
     key = private_text(safe_path(config_dir, account["key_file"]))
     client = Client(account["url"], key)
     identity = client.identity()
@@ -240,17 +239,6 @@ def run(config_dir, engine, acquired_lock=None):
             db.commit()
         print(json.dumps({"run": run_id, "status": status, "accounts": results, "notification": notification}))
         return status == "verified"
-
-
-def due(config, now, last_started):
-    local = now.astimezone(ZoneInfo(config.get("timezone", "UTC")))
-    hour, minute = map(int, config.get("daily_at", "03:00").split(":"))
-    if (local.hour, local.minute) < (hour, minute):
-        return False
-    if last_started is None:
-        return True
-    last = dt.datetime.fromisoformat(last_started).astimezone(local.tzinfo)
-    return last.date() < local.date()
 
 
 def recover_interrupted(config_dir):

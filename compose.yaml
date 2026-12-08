@@ -7,8 +7,10 @@ services:
     init: true
     environment:
       ILB_SETUP_PASSWORD: ${ILB_SETUP_PASSWORD:-}
+      # Blank preserves saved credentials; fresh installs use admin / immich-backup.
       ILB_ADMIN_USERNAME: ${ILB_ADMIN_USERNAME:-}
       ILB_ADMIN_PASSWORD: ${ILB_ADMIN_PASSWORD:-}
+      ILB_COOKIE_SECURE: ${ILB_COOKIE_SECURE:-false}
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

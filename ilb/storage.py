@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -34,12 +35,48 @@ def safe_path(root, relative):
     return result
 
 
-def atomic_json(path, value):
+def has_default_acl(path):
+    try:
+        return bool(os.getxattr(path, 'system.posix_acl_default'))
+    except OSError as exc:
+        if exc.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+            return False
+        raise
+
+
+def archive_directory(path):
+    """Create archive folders with their parent's access, retaining default ACLs."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, temp = tempfile.mkstemp(prefix=".write-", dir=path.parent)
+    if path.is_symlink():
+        raise BackupError('Symlinks are not allowed in archive paths')
+    if path.is_dir():
+        return
+    archive_directory(path.parent)
+    try:
+        path.mkdir(mode=0o777)
+    except FileExistsError:
+        if not path.is_dir() or path.is_symlink():
+            raise BackupError('Archive folder is not a directory') from None
+        return
+    # A default ACL is inherited by the kernel and takes precedence over umask.
+    # Otherwise copy parent access explicitly, without changing the process umask.
+    if not has_default_acl(path.parent):
+        path.chmod((path.parent.stat().st_mode & 0o777) | (path.stat().st_mode & stat.S_ISGID))
+
+
+def atomic_json(path, value, *, archive=False):
+    path = Path(path)
+    if archive:
+        archive_directory(path.parent)
+        temp = path.parent / ('.write-' + uuid.uuid4().hex)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd, temp = tempfile.mkstemp(prefix=".write-", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as stream:
+            if archive and not has_default_acl(path.parent):
+                os.fchmod(stream.fileno(), path.parent.stat().st_mode & 0o666)
             json.dump(value, stream, ensure_ascii=True, sort_keys=True)
             stream.write("\n")
             stream.flush()
@@ -101,7 +138,7 @@ def reconcile_incomplete(root, previous=None):
             if old:
                 if hashes(path)[1] != old["sha256"]:
                     raise BackupError("Missing sidecar and corrupted original; manual recovery required")
-                atomic_json(sidecar, old["metadata"])
+                atomic_json(sidecar, old["metadata"], archive=True)
                 repairs += 1
             else:
                 quarantine = safe_path(root, ".ilb/quarantine")

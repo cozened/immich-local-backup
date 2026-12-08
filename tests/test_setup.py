@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import base64
 import contextlib
 import json
 import os
@@ -17,6 +16,7 @@ from ilb.setup import dashboard_credentials, dashboard_token, initialize, saved_
 from ilb.storage import BackupError, atomic_json, private_text
 from ilb.runner import lock
 from ilb.web import make_server
+from tests.http_session import login_cookie, request, sign_in
 
 
 class SetupTests(unittest.TestCase):
@@ -27,8 +27,10 @@ class SetupTests(unittest.TestCase):
         self.archive = self.root / 'archive'
         self.config.mkdir()
         self.archive.mkdir()
-        with patch.dict(os.environ, {'ILB_SETUP_PASSWORD': 'first-use-password'}):
-            self.token = dashboard_token(self.config)
+        # Exercise compatibility with credentials created before the admin default.
+        self.token = 'first-use-password'
+        (self.config / 'dashboard-token').write_text(self.token)
+        (self.config / 'dashboard-token').chmod(0o600)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -41,11 +43,13 @@ class SetupTests(unittest.TestCase):
         notices = []
         with patch.dict(os.environ, {'ILB_SETUP_PASSWORD': ''}):
             username, password = dashboard_credentials(other, on_default=lambda u,p: notices.append((u,p)))
-            self.assertEqual(username, 'backup')
+            self.assertEqual(username, 'admin')
             self.assertEqual(password, 'immich-backup')
             self.assertEqual(dashboard_credentials(other, on_default=lambda u,p: notices.append((u,p))), (username,password))
         self.assertEqual(notices, [(username,password)])
-        self.assertEqual((other / 'dashboard-token').stat().st_mode & 0o777, 0o600)
+        self.assertEqual((other / 'dashboard-auth.json').stat().st_mode & 0o777, 0o600)
+        self.assertEqual(saved_credentials(other), ('admin', 'immich-backup'))
+        self.assertFalse((other / 'dashboard-token').exists())
         foreign = self.root / 'foreign'
         foreign.mkdir()
         (foreign / 'foreign-file').write_bytes(b'preserve')
@@ -63,7 +67,23 @@ class SetupTests(unittest.TestCase):
         self.assertFalse((self.config / 'dashboard-token').exists())
         self.assertFalse((self.config / 'dashboard-auth.json').exists())
         with patch.dict(os.environ, {'ILB_ADMIN_PASSWORD': 'explicit-recovery-password'}):
-            self.assertEqual(dashboard_credentials(self.config), ('backup', 'explicit-recovery-password'))
+            self.assertEqual(dashboard_credentials(self.config), ('admin', 'explicit-recovery-password'))
+
+    def test_cli_setup_uses_the_same_default_login_as_web_setup(self):
+        from ilb.__main__ import main
+        for name, username, password in (('default', '', ''), ('custom', 'custom-admin', 'abcd')):
+            with self.subTest(name=name):
+                fresh, archive = self.root / (name + '-config'), self.root / (name + '-archive')
+                archive.mkdir()
+                expected = (username or 'admin', password or 'immich-backup')
+                with patch('sys.argv', ['ilb', '--config', str(fresh), 'init', '--backup-root', str(archive)]), patch('signal.signal'), patch('builtins.input', side_effect=['https://example.invalid', 'John Doe']), patch('getpass.getpass', return_value='private-api-key'), patch.dict(os.environ, {'ILB_ADMIN_USERNAME': username, 'ILB_ADMIN_PASSWORD': password, 'ILB_SETUP_PASSWORD': ''}), patch('builtins.print') as output:
+                    self.assertEqual(main(), 0)
+                self.assertEqual(saved_credentials(fresh), expected)
+                self.assertEqual(dashboard_credentials(fresh), expected)
+                self.assertEqual((fresh / 'dashboard-auth.json').stat().st_mode & 0o777, 0o600)
+                self.assertFalse((fresh / 'dashboard-token').exists())
+                self.assertEqual(json.loads((fresh / 'settings.json').read_text())['accounts'][0]['name'], 'John Doe')
+                self.assertIn(f'Dashboard username: {expected[0]}.', output.call_args_list[0].args[0])
 
     def test_first_setup_saves_private_key_and_defaults_schedule_off(self):
         initialize(self.config, self.archive, 'primary', 'https://example.invalid', 'private-api-key')
@@ -78,8 +98,8 @@ class SetupTests(unittest.TestCase):
 
     def test_custom_admin_first_start_and_blank_restart_preserve_credentials(self):
         fresh = self.root / 'fresh'
-        with patch.dict(os.environ, {'ILB_ADMIN_USERNAME': 'tomas.admin', 'ILB_ADMIN_PASSWORD': 'custom-private-password'}):
-            self.assertEqual(dashboard_credentials(fresh), ('tomas.admin', 'custom-private-password'))
+        with patch.dict(os.environ, {'ILB_ADMIN_USERNAME': 'john.admin', 'ILB_ADMIN_PASSWORD': 'abcd'}):
+            self.assertEqual(dashboard_credentials(fresh), ('john.admin', 'abcd'))
             self.assertNotIn('ILB_ADMIN_PASSWORD', os.environ)
             self.assertNotIn('ILB_ADMIN_USERNAME', os.environ)
         auth = fresh / 'dashboard-auth.json'
@@ -87,7 +107,7 @@ class SetupTests(unittest.TestCase):
         self.assertFalse((fresh / 'dashboard-token').exists())
         before = auth.read_bytes(), auth.stat().st_mtime_ns
         with patch.dict(os.environ, {'ILB_ADMIN_USERNAME': '', 'ILB_ADMIN_PASSWORD': '', 'ILB_SETUP_PASSWORD': ''}):
-            self.assertEqual(dashboard_credentials(fresh), ('tomas.admin', 'custom-private-password'))
+            self.assertEqual(dashboard_credentials(fresh), ('john.admin', 'abcd'))
         self.assertEqual((auth.read_bytes(), auth.stat().st_mtime_ns), before)
         initialize(fresh, self.archive, 'primary', 'https://example.invalid', 'private-api-key')
         self.assertTrue((fresh / 'settings.json').exists())
@@ -113,7 +133,7 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(dashboard_credentials(self.config), ('renamed', 'password-only-update'))
 
     def test_invalid_admin_input_never_replaces_the_saved_login(self):
-        for username, password in (('bad:user', 'good-private-password'), (' whitespace', 'good-private-password'), ('admin', 'short'), ('admin', 'private-password\n'), ('admin', ' leading-whitespace'), ('admin', 'x' * 4097)):
+        for username, password in (('bad:user', 'good-private-password'), (' whitespace', 'good-private-password'), ('admin', '!'), ('admin', '!!'), ('admin', '!!!'), ('admin', 'abcd\n'), ('admin', ' abc'), ('admin', 'abc '), ('admin', 'ab\rc'), ('admin', 'x' * 4097)):
             with self.subTest(username=username, password_length=len(password)), patch.dict(os.environ, {'ILB_ADMIN_USERNAME': username, 'ILB_ADMIN_PASSWORD': password}):
                 with self.assertRaises(BackupError) as error: dashboard_credentials(self.config)
                 self.assertNotIn(password, str(error.exception))
@@ -121,19 +141,19 @@ class SetupTests(unittest.TestCase):
             self.assertFalse((self.config / 'dashboard-auth.json').exists())
 
     def test_http_custom_login_accepts_new_credentials_and_rejects_old_login(self):
-        with patch.dict(os.environ, {'ILB_ADMIN_USERNAME': 'custom-admin', 'ILB_ADMIN_PASSWORD': 'custom-private-password'}):
+        with patch.dict(os.environ, {'ILB_ADMIN_USERNAME': 'custom-admin', 'ILB_ADMIN_PASSWORD': 'abcd'}):
             username, token = dashboard_credentials(self.config)
         server = make_server(self.config, token, ('127.0.0.1', 0), backup_root=self.archive, username=username)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            for login, expected in ((f'{username}:{token}', 200), (f'backup:{self.token}', 401), (f'backup:{token}', 401), (f'{username}:{self.token}', 401)):
-                req = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/', headers={'Authorization': 'Basic ' + base64.b64encode(login.encode()).decode()})
-                try: response = urllib.request.urlopen(req, timeout=5)
-                except urllib.error.HTTPError as error: response = error
-                with response:
-                    self.assertEqual(response.status, expected)
-                    self.assertNotIn(token, response.read().decode())
+            base = f'http://127.0.0.1:{server.server_port}'
+            for user, password, expected in ((username, token, 303), ('backup', self.token, 401), ('backup', token, 401), (username, self.token, 401)):
+                status, page, _, cookie = sign_in(base, user, password)
+                self.assertEqual(status, expected)
+                self.assertNotIn(token, page)
+                if status == 303:
+                    self.assertEqual(request(base, '/', headers={'Cookie': cookie})[0], 200)
         finally:
             server.shutdown()
             server.server_close()
@@ -168,15 +188,15 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(len(list((self.config / 'keys').iterdir())), 1)
 
     def test_web_setup_requires_auth_csrf_and_does_not_echo_secrets(self):
-        server = make_server(self.config, self.token, ('127.0.0.1', 0), backup_root=self.archive)
+        server = make_server(self.config, self.token, ('127.0.0.1', 0), backup_root=self.archive, username='backup')
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        auth = 'Basic ' + base64.b64encode(('backup:' + self.token).encode()).decode()
         base = f'http://127.0.0.1:{server.server_port}'
+        auth = login_cookie(base, 'backup', self.token)
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, *_): return None
         def fetch(path, data=None, authenticated=True):
-            headers = {'Authorization': auth} if authenticated else {}
+            headers = {'Cookie': auth} if authenticated else {}
             if data is not None:
                 headers['Content-Type'] = 'application/x-www-form-urlencoded'
             req = urllib.request.Request(base + path, headers=headers, data=urllib.parse.urlencode(data).encode() if data is not None else None)
@@ -184,13 +204,18 @@ class SetupTests(unittest.TestCase):
             except urllib.error.HTTPError as exc: response = exc
             with response: return response.status, response.read().decode(), response.headers
         try:
-            self.assertEqual(fetch('/setup', authenticated=False)[0], 401)
+            self.assertEqual(fetch('/setup', authenticated=False)[0], 303)
             code, page, _ = fetch('/')
             self.assertEqual(code, 200)
             self.assertIn('Connect your photo library', page)
+            self.assertIn('placeholder="John Doe"', page)
+            self.assertIn('placeholder="https://x.pixelunion.eu"', page)
+            self.assertNotRegex(page, r'id="setup-url"[^>]*\bvalue=')
             csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
-            data = {'name': 'primary', 'url': 'https://example.invalid', 'key': 'private-key'}
+            data = {'name': 'John Doe', 'url': 'https://example.invalid', 'key': 'private-key'}
             self.assertEqual(fetch('/setup/save', data)[0], 403)
+            self.assertEqual(fetch('/setup/save', {'csrf': csrf, **data, 'url': ''})[0], 409)
+            self.assertFalse((self.config / 'settings.json').exists())
             self.assertEqual(fetch('/jobs/start', {'csrf': csrf})[0], 409)
             code, page, _ = fetch('/setup/save', {'csrf': csrf, **data, 'name': '../escape'})
             self.assertEqual(code, 409)
@@ -201,6 +226,7 @@ class SetupTests(unittest.TestCase):
             code, page, _ = fetch(headers['Location'])
             self.assertEqual(code, 200)
             self.assertIn('Setup complete', page)
+            self.assertIn('John Doe', page)
             self.assertNotIn('private-key', page)
             self.assertNotIn(self.token, page)
         finally:

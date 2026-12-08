@@ -89,7 +89,7 @@ def main():
         config = {"backup_root": str(destination), "destination_id": "integration-only", "minimum_free_bytes": 0}
         expected = {}
         accounts = []
-        for number, label in enumerate(("tomas", "gigja", "jonthor", "odinn"), start=1):
+        for number, label in enumerate(("john", "jane", "alex", "sam"), start=1):
             address = f"{label}-{suffix}@example.test"
             request("/admin/users", {"email": address, "password": password, "name": label,
                                       "shouldChangePassword": False}, token=admin)

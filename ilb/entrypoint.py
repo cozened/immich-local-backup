@@ -12,7 +12,7 @@ def identifier(name, default):
     return int(value)
 
 
-def prepare_mount(path, uid, gid):
+def prepare_mount(path, uid, gid, *, private=True):
     path = Path(path).absolute()
     if str(path) == '/' or path.is_symlink() or path.resolve() != path or not path.is_dir():
         raise ValueError('Mount dedicated configuration and archive directories before starting')
@@ -23,7 +23,8 @@ def prepare_mount(path, uid, gid):
         raise ValueError('A mount belongs to another user; set PUID to its owner or select a new empty folder')
     if any(path.iterdir()):
         raise ValueError('A root-owned mount contains data; refusing to change existing ownership')
-    path.chmod(0o700)  # chmod before transferring ownership; CAP_FOWNER is unnecessary.
+    if private:
+        path.chmod(0o700)  # Configuration stays private; archive keeps selected permissions.
     os.chown(path, uid, gid)
 
 
@@ -37,7 +38,7 @@ def main():
             if config == archive or config in archive.parents or archive in config.parents:
                 raise ValueError('Configuration and archive mounts must be separate, non-nested folders')
             prepare_mount(config, uid, gid)
-            prepare_mount(archive, uid, gid)
+            prepare_mount(archive, uid, gid, private=False)
             os.setgroups([])
             os.setgid(gid)
             os.setuid(uid)

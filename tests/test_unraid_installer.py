@@ -21,6 +21,7 @@ if args[:2]==['container','inspect']: sys.exit(1)
 if args[0]=='inspect':
  if 'State.Running' in args[2]: print(os.environ.get('FAKE_SERVICE_RUNNING','false'))
  elif 'Labels' in args[2]: print('dockerman')
+ elif '.Config.Env' in args[2]: print(os.environ.get('FAKE_COOKIE_SECURE',''))
  else: print('immich-local-backup:old')
  sys.exit(0)
 if args[0]=='rm': sys.exit(0)
@@ -49,13 +50,31 @@ if args[0]=='run':
  elif '/template.xml' in mounts:
   t=E.parse(mounts['/template.xml']);r=t.getroot();r.find('Repository').text=env['IMAGE']
   for c in r.findall('Config'):
-   key={'/config':'CFG','/backups':'DEST','8080':'PORT'}.get(c.get('Target'))
+   key={'/config':'CFG','/backups':'DEST','8080':'PORT','ILB_COOKIE_SECURE':'COOKIE_SECURE'}.get(c.get('Target'))
    if key:
-    value=env[key];c.text=value;c.set('Default',value)
+    value=env.get(key,'false');c.text=value;c.set('Default',value)
    if c.get('Target')=='ILB_SETUP_PASSWORD' and env.get('CONFIGURED')=='yes': c.set('Required','false')
   print(E.tostring(r,encoding='unicode'))
  sys.exit(0)
 sys.exit(1)
+'''
+
+# Same directory selection and crontab invocation as Erebus's update_cron.
+# Only crontab itself is substituted; this container has no host cron daemon.
+UNRAID_UPDATE_CRON = r'''#!/bin/bash
+cron_files() {
+  cat /boot/config/plugins/dynamix/*.cron 2>/dev/null
+  for plugin in /var/log/plugins/*.plg; do
+    plugin=${plugin##*/}
+    cat /boot/config/plugins/${plugin%.*}/*.cron 2>/dev/null
+  done
+}
+ENTRIES=$(cron_files)
+if [[ "$ENTRIES" ]]; then
+  echo "$ENTRIES"|crontab -c /etc/cron.d -
+else
+  crontab -c /etc/cron.d -d
+fi
 '''
 
 
@@ -78,6 +97,26 @@ class InstallerTests(unittest.TestCase):
         docker.chmod(0o755)
         self.env["PATH"] = str(fakebin) + ":" + self.env["PATH"]
         self.env["FAKE_DOCKER_LOG"] = str(self.root / "docker.log")
+        # Real Unraid has registered plugins. With none, the shell's unmatched
+        # *.plg glob would accidentally turn into a wildcard over all folders.
+        base_plugin = Path('/var/log/plugins/ilb-test-base.plg')
+        base_plugin.parent.mkdir(parents=True, exist_ok=True)
+        base_plugin.touch()
+        self.addCleanup(base_plugin.unlink, missing_ok=True)
+        base_config = Path('/boot/config/plugins/ilb-test-base')
+        base_config.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, base_config, ignore_errors=True)
+        self.bridge = Path('/boot/config/plugins/immich-local-backup')
+        shutil.rmtree(self.bridge, ignore_errors=True)
+        self.cron = Path('/boot/config/plugins/dynamix/immich-local-backup.cron')
+        self.cron.parent.mkdir(parents=True, exist_ok=True)
+        self.cron.unlink(missing_ok=True)
+        self.generated_cron = Path('/etc/cron.d/root')
+        self.generated_cron.parent.mkdir(parents=True, exist_ok=True)
+        self.generated_cron.unlink(missing_ok=True)
+        crontab = fakebin / 'crontab'
+        crontab.write_text('#!/usr/bin/env python3\nimport os,pathlib,sys\np=pathlib.Path("/etc/cron.d/root")\nassert sys.argv[1:3]==["-c","/etc/cron.d"]\nif sys.argv[-1]=="-d": p.unlink(missing_ok=True)\nelse:\n text=sys.stdin.read()\n if os.environ.get("FAKE_CRON_SKIP")!="yes": p.write_text(text)\n')
+        crontab.chmod(0o755)
         Path("/mnt/user").mkdir(parents=True, exist_ok=True)
         self.template = Path("/boot/config/plugins/dockerMan/templates-user/my-immich-local-backup.xml")
         if self.template.exists():
@@ -92,6 +131,9 @@ class InstallerTests(unittest.TestCase):
     def tearDown(self):
         if self.template.exists():
             self.template.unlink()
+        shutil.rmtree(self.bridge, ignore_errors=True)
+        self.cron.unlink(missing_ok=True)
+        self.generated_cron.unlink(missing_ok=True)
         self.temp.cleanup()
 
     def setup_command(self, config, archive):
@@ -100,8 +142,9 @@ class InstallerTests(unittest.TestCase):
                               capture_output=True, env=self.env, timeout=15)
 
     def test_setup_custom_paths_stopped_container_and_template(self):
+        self.root.chmod(0o777)
         config = self.root / "private config"
-        archive = self.root / "media & originals"
+        archive = self.root / "shared parent" / "media & originals"
         result = self.setup_command(config, archive)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("STOPPED", result.stdout)
@@ -117,6 +160,8 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(mapped['8080'], '8097')
         self.assertEqual(config.stat().st_uid, 99)
         self.assertEqual(config.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o777)
+        self.assertEqual(archive.parent.stat().st_mode & 0o777, 0o777)
 
     def test_terminal_pasted_paths_replace_defaults_instead_of_appending(self):
         import pty
@@ -179,7 +224,7 @@ class InstallerTests(unittest.TestCase):
         self.env['FAKE_NOTIFY_LOG'] = str(self.root / 'notify.log')
         update = Path('/usr/local/sbin/update_cron')
         update.parent.mkdir(parents=True, exist_ok=True)
-        update.write_text('#!/bin/sh\nexit 0\n')
+        update.write_text(UNRAID_UPDATE_CRON)
         update.chmod(0o755)
         return config, archive
 
@@ -188,15 +233,52 @@ class InstallerTests(unittest.TestCase):
 
     def test_enable_bridge_persists_only_helper_paths_and_five_minute_cron(self):
         config, archive = self.ready()
+        self.bridge.mkdir(parents=True)
+        (self.bridge / 'notifications.cron').write_text('*/5 * * * * /bin/true\n')
+        subprocess.run(['/usr/local/sbin/update_cron'], check=True, env=self.env)
+        # Reproduce Erebus: an unregistered plugin folder is ignored.
+        self.assertFalse(self.generated_cron.exists())
         result = self.command('enable-notifications')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         bridge = Path('/boot/config/plugins/immich-local-backup')
         self.assertEqual((bridge / 'unraid-test.sh').read_bytes(), (self.bundle / 'unraid-test.sh').read_bytes())
         self.assertIn(str(config), (bridge / '.unraid-test.paths').read_text())
-        self.assertIn('*/5 * * * * /bin/bash', (bridge / 'notifications.cron').read_text())
+        self.assertFalse((bridge / 'notifications.cron').exists())
+        self.assertIn('*/5 * * * * /bin/bash', self.cron.read_text())
+        self.assertEqual(self.generated_cron.read_text(), self.cron.read_text())
+        self.assertIn('registered in /etc/cron.d/root', result.stdout)
         self.assertFalse((bridge / 'image.tar').exists())
         commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
         self.assertTrue(any(c[-1] == 'enable-unraid' for c in commands))
+        # A repeat install updates the same entry rather than duplicating it.
+        result = self.command('enable-notifications')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.generated_cron.read_text().count('immich-local-backup/unraid-test.sh'), 1)
+
+    def test_bridge_registration_fails_when_unraid_does_not_load_the_job(self):
+        self.ready()
+        self.env['FAKE_CRON_SKIP'] = 'yes'
+        result = self.command('enable-notifications')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('did not register', result.stderr)
+        self.assertNotIn('Host notification bridge registered', result.stdout)
+
+    def test_bridge_registration_preserves_other_unraid_plugin_jobs(self):
+        self.ready()
+        plugins = Path('/var/log/plugins')
+        plugins.mkdir(parents=True, exist_ok=True)
+        registered = plugins / 'ilb-test-fixture.plg'
+        registered.touch()
+        self.addCleanup(registered.unlink, missing_ok=True)
+        other = Path('/boot/config/plugins/ilb-test-fixture')
+        other.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, other, ignore_errors=True)
+        entry = '1 2 * * * /bin/true # unrelated registered plugin\n'
+        (other / 'other.cron').write_text(entry)
+        result = self.command('enable-notifications')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(entry, self.generated_cron.read_text())
+        self.assertEqual((other / 'other.cron').read_text(), entry)
 
     def test_bridge_dispatches_fixed_messages_and_acknowledges_after_notifier(self):
         self.ready()
@@ -269,6 +351,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_upgrade_preserves_data_and_creates_stopped_replacement(self):
         config, archive = self.ready()
+        self.env['FAKE_COOKIE_SECURE'] = 'true'
         sentinel = archive / 'family.jpg'
         sentinel.write_bytes(b'keep')
         bridge = Path('/boot/config/plugins/immich-local-backup')
@@ -279,11 +362,26 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(sentinel.read_bytes(), b'keep')
         self.assertEqual((bridge / 'unraid-test.sh').read_bytes(), (self.bundle / 'unraid-test.sh').read_bytes())
-        self.assertEqual((bridge / 'notifications.cron').read_text(), 'existing schedule')
+        self.assertFalse((bridge / 'notifications.cron').exists())
+        self.assertEqual(self.generated_cron.read_text(), self.cron.read_text())
         self.assertEqual((config / 'settings.json').read_text(), '{}')
         commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
         self.assertEqual(sum(c[0] == 'create' for c in commands), 1)
+        self.assertIn('ILB_COOKIE_SECURE=true', next(c for c in commands if c[0] == 'create'))
+        import xml.etree.ElementTree as E
+        fields = {c.get('Target'): c.text for c in E.parse(self.template).getroot().findall('Config')}
+        self.assertEqual(fields['ILB_COOKIE_SECURE'], 'true')
         self.assertFalse(any(c[0] == 'start' for c in commands))
+
+    def test_upgrade_refreshes_an_already_migrated_bridge_without_duplicate_jobs(self):
+        self.ready()
+        self.assertEqual(self.command('enable-notifications').returncode, 0)
+        (self.bridge / 'unraid-test.sh').write_text('old helper')
+        result = self.command('upgrade')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.bridge / 'unraid-test.sh').read_bytes(), (self.bundle / 'unraid-test.sh').read_bytes())
+        self.assertEqual(self.generated_cron.read_text().count('immich-local-backup/unraid-test.sh'), 1)
+        self.assertFalse((self.bridge / 'notifications.cron').exists())
 
 
 if __name__ == "__main__":

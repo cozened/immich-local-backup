@@ -2,11 +2,11 @@
 
 A Docker-first application for verified original photos and videos from remote Immich accounts. Unraid is an optional template using the same image.
 
-**Private MVP, not a public stable release.** Originals come first. Albums, database export, full account reconstruction and automatic archive pruning are outside this version.
+**Early beta source, not a stable release.** Originals come first. Albums, database export, full account reconstruction and automatic archive pruning are outside this version.
 
 ## Implemented
 
-- Independent account keys/folders, daily scheduling, manual runs and persistent history.
+- Independent account keys/folders, daily or selected-weekday scheduling, manual runs and persistent history.
 - Password-protected dashboard with first-use setup, account/key management, schedule settings, Start/Pause/Resume/Stop and readable progress/history. Local initialization remains available.
 - Pinned PixelUnion immich-archiver with an explicit local hardening patch.
 - Download checksums, full archive SHA-1/SHA-256 verification and retained-file integrity checks.
@@ -19,7 +19,7 @@ A Docker-first application for verified original photos and videos from remote I
 
 ## Install
 
-For native Docker-tab setup and registry publication, see [Unraid installation/release instructions](docs/RELEASING.md).
+The source is public. A downloadable GHCR image and Community Apps listing have not been published yet; build from source using the commands below. For native Docker-tab setup and registry publication, see [Unraid installation/release instructions](docs/RELEASING.md).
 
 For the self-contained Unraid image/installer bundle, see [direct Unraid pilot](docs/UNRAID-TEST.md).
 
@@ -27,7 +27,7 @@ Requires Docker with Compose. Create dedicated empty folders, owned by the runti
 
 ```bash
 mkdir -p config backups
-chmod 700 config backups
+chmod 700 config
 docker compose build
 docker compose run --rm backup init
 docker compose run --rm backup run
@@ -47,17 +47,17 @@ WEB_PORT=8080
 
 Bind-mount folders must already exist. Use dedicated directories: Compose applies private SELinux `Z` labels. Do not relabel a share used by unrelated containers.
 
-A fresh installation defaults to username `backup` and shared password `immich-backup`. Changing it is optional. Set `ILB_ADMIN_PASSWORD` (at least 12 characters) and `ILB_ADMIN_USERNAME` for your own login. Nonempty values also update an existing dashboard login on startup; blank values retain the saved login. Set them in a private Compose `.env` or the Unraid Admin username/password fields. The r5 `ILB_SETUP_PASSWORD` variable remains supported for first use only. Web setup keeps daily scheduling disabled until a supervised first run.
+A fresh installation defaults to username `admin` and shared password `immich-backup`. Changing it is optional. Set `ILB_ADMIN_PASSWORD` (at least 4 characters) and `ILB_ADMIN_USERNAME` for your own login. Nonempty values also update an existing dashboard login on startup; blank values retain the saved login. Set them in a private Compose `.env` or the Unraid Admin username/password fields. The r5 `ILB_SETUP_PASSWORD` variable remains supported for first use only. Web setup keeps daily scheduling disabled until a supervised first run.
 
-Initialization prompts privately for the URL, account labels (defaults: tomas, gigja, jonthor, odinn) and keys. It creates a destination marker, not a backup. Integration tests verified `user.read`, `asset.read` and `asset.download` on ordinary upstream Immich v3.4.2 users; hosted forks may differ. Administrator/database permissions are unnecessary.
+Initialization requires your own server URL (for example, `https://x.pixelunion.eu`), account labels (for example, `John Doe`) and private keys. Labels can contain spaces and uppercase letters and become the archive folder names. It creates a destination marker, not a backup. Integration tests verified `user.read`, `asset.read` and `asset.download` on ordinary upstream Immich v3.4.2 users; hosted forks may differ. Administrator/database permissions are unnecessary.
 
-The dashboard is at http://127.0.0.1:8080. See [GUI operation](docs/GUI.md) for login configuration, account management, schedule settings and job controls. The fresh-install default login is `backup` / `immich-backup`; existing logins are preserved. Unchanged older logins use `config/dashboard-token`; custom credentials are saved together in private `config/dashboard-auth.json`. Basic authentication requires an SSH tunnel or TLS reverse proxy beyond a trusted local connection. Do not expose this prototype directly to the Internet.
+The dashboard is at http://127.0.0.1:8080. See [GUI operation](docs/GUI.md) for login configuration, account management, schedule settings and job controls. The fresh-install default login is `admin` / `immich-backup`; existing logins are preserved. Unchanged older logins use `config/dashboard-token`; new and updated credentials are saved together in private `config/dashboard-auth.json`. Sign in on the dashboard login page; standard username/password autofill is supported. Sessions use private cookies and include Sign out. Set `ILB_COOKIE_SECURE=true` when using an HTTPS reverse proxy. Use an SSH tunnel or TLS reverse proxy beyond a trusted local connection. Do not expose this prototype directly to the Internet.
 
 ## Schedule and notifications
 
-Edit `config/settings.json`. Default: daily at 03:00 in `Atlantic/Reykjavik`. Settings reload every 30 seconds. Accounts run sequentially. The scheduler catches up once after today's scheduled time; manual runs count for that day. It does not keep retrying a failed whole job on the same day: fix the cause and run manually.
+Edit `config/settings.json`. Default: daily at 03:00 in `Atlantic/Reykjavik`. In the dashboard choose Daily or Weekly and select one or more weekdays. Overview and Settings show the next run. Existing settings without `schedule_frequency` remain daily; weekly JSON uses `"schedule_frequency": "weekly"` and `"schedule_days": [0, 3]` for Monday and Thursday (Monday=0, Sunday=6). The existing `daily_at` field is the start time in both modes. Settings reload every 30 seconds. Accounts run sequentially. A backup started before today's scheduled time does not suppress that occurrence. A run started at or after the configured time counts for it, including failed/stopped runs, so the scheduler does not retry the same occurrence repeatedly. Moving the time later today allows another run. Starting/enabling the service after an unhandled time catches up once on that selected day. Missed earlier days are not replayed. On a DST change, repeated times use their first occurrence and nonexistent times shift forward by the clock change.
 
-On Unraid, the [pilot helper](docs/UNRAID-TEST.md) can reuse existing host notifications without sharing SMTP credentials with the container. Use `enable-notifications` and confirm receipt with `test-notification`. Failures are alerts; successful runs are notices (optional). This backend takes precedence over app SMTP.
+On Unraid, the [pilot helper](docs/UNRAID-TEST.md) can reuse existing host notifications without sharing SMTP credentials with the container. Use `enable-notifications` and confirm receipt with `test-notification`. Failures are alerts; successful runs are notices (optional). This backend takes precedence over app SMTP. `/healthz` only reports web-service liveness. Independent monitoring for missed verified backups is not yet implemented; queued notifications do not confirm email delivery.
 
 For other Docker hosts, merge this into the `email` configuration:
 
@@ -119,14 +119,14 @@ docker run --rm --user 1000:1000 --mount type=bind,src="$PWD",dst=/app,readonly 
 
 Development used `--security-opt label=disable` for this disposable test on SELinux, with only read-only source mounted. This is not needed in the deployed Compose service with correctly labeled dedicated mounts.
 
-Base images and the upstream revision are pinned. Do not fetch new engines automatically at runtime. Before upgrading, preserve configuration and archive manifests. No schema migration/rollback framework exists yet. Only Linux amd64 has been exercised; native arm64 remains pending. The user reported one successful large-library Unraid backup; r2 notification delivery/reboot behavior needs a supervised test. [Unraid setup](docs/UNRAID.md).
+Base images and the upstream revision are pinned. Do not fetch new engines automatically at runtime. Before upgrading, preserve configuration and archive manifests. No schema migration/rollback framework exists yet. Only Linux amd64 has been exercised; native arm64 remains pending. User-operated Unraid pilot checks include verified large-library backups, opening archived photos and videos through SMB, automatic notification forwarding after the host cron repair, and an automatic backup start. Host reboot persistence and longer reliability trials remain pending. [Unraid setup](docs/UNRAID.md).
 
 Every run fully reads retained media for integrity; large libraries incur substantial disk I/O. Source changes during a run prevent a verified-success commit. This is not a point-in-time database snapshot. Real Live Photos, long-duration video, locked/partner content, actual SMTP delivery and a seven-day reliability trial still need validation.
 
 ## Upstream and publication
 
-Engine: [PixelUnion immich-archiver](https://github.com/pixelunioneu/immich-archiver), revision `05d0522d0bf35a2440d624a9735df8edfb4e8a5f`. Local changes: `engine/hardening.patch`. Corresponding source, patch, regression tests and AGPL license accompany the image at `/usr/share/immich-archiver-source`.
+Engine: [PixelUnion immich-archiver](https://github.com/pixelunioneu/immich-archiver), revision `05d0522d0bf35a2440d624a9735df8edfb4e8a5f`. Local changes, including archive permission inheritance: `engine/hardening.patch`. Corresponding source, patch, regression tests and AGPL license accompany the image at `/usr/share/immich-archiver-source`.
 
 The original application code, documentation and packaging are licensed under **GNU AGPL version 3 only (AGPL-3.0-only)**; see [LICENSE](LICENSE) and [third-party notices](NOTICE.md). The dashboard offers the exact bundled source and license. The source archive includes build inputs and the pinned modified archiver, never runtime keys or backed-up media.
 
-GitHub is the selected source host: `cozened/immich-local-backup`; images use `ghcr.io/cozened/immich-local-backup`. The pilot can remain private. The workflow tests pushes/PRs and publishes images only for explicit beta releases after tests pass. See [release instructions](docs/RELEASING.md). Before public distribution, finish release gates and privately coordinate security findings upstream. Research artifacts are excluded from prepared source. No external support or security messages have been sent.
+GitHub is the selected source host: `cozened/immich-local-backup`; images use `ghcr.io/cozened/immich-local-backup`. The source repository is public; registry image publication is a separate release step. The workflow tests pushes/PRs and publishes images only for explicit beta releases after tests pass. See [release instructions](docs/RELEASING.md). Before distributing a registry image or claiming a Community Apps listing, finish the documented release checks. Private research artifacts and runtime data are excluded from this repository and prepared source.

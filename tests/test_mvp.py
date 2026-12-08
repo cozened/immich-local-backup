@@ -22,6 +22,7 @@ from ilb.api import Client
 from ilb.runner import archive_account, due, lock, run, run_engine, database, recover_interrupted
 from ilb.storage import BackupError, atomic_json, hashes, private_text, safe_path, verify_archive, reconcile_incomplete
 from ilb.web import make_server
+from tests.http_session import login_cookie, request as dashboard_request
 from ilb.notify import send
 
 
@@ -125,7 +126,7 @@ class MVPTests(unittest.TestCase):
         atomic_json(self.root / "photo.png.json", metadata)
         return {metadata["id"]: metadata}
 
-    def config(self, url, names=("tomas",)):
+    def config(self, url, names=("john",)):
         config_dir = self.root / "config"
         config_dir.mkdir()
         backups = self.root / "backups"
@@ -210,12 +211,14 @@ class MVPTests(unittest.TestCase):
             with self.assertRaisesRegex(BackupError, "is running"):
                 lock(self.root)
 
-    def test_schedule_catchup_once_per_local_date(self):
+    def test_schedule_catchup_once_per_configured_occurrence(self):
         config = {"timezone": "Atlantic/Reykjavik", "daily_at": "03:00"}
         now = dt.datetime(2026, 12, 6, 4, tzinfo=dt.timezone.utc)
         self.assertTrue(due(config, now, "2026-12-04T03:00:00+00:00"))
         self.assertFalse(due(config, now, "2026-12-06T03:01:00+00:00"))
         self.assertFalse(due(config, now.replace(hour=2), None))
+        self.assertTrue(due(config, now, '2026-12-06T02:59:00+00:00'))
+        self.assertFalse(due(config, now, '2026-12-06T03:00:00+00:00'))
 
     def test_dst_fall_back_does_not_repeat_daily_job(self):
         config = {"timezone": "America/New_York", "daily_at": "01:00"}
@@ -269,9 +272,9 @@ class MVPTests(unittest.TestCase):
             self.assertNotIn(("GET", "/elsewhere"), source.requests)
 
     def test_four_accounts_continue_after_failure(self):
-        config_dir, config = self.config("https://example.invalid", ("tomas", "gigja", "jonthor", "odinn"))
+        config_dir, config = self.config("https://example.invalid", ("john", "jane", "alex", "sam"))
         def execute(config, directory, account, engine, ident):
-            if account["name"] == "gigja":
+            if account["name"] == "jane":
                 raise BackupError("Immich API HTTP 401; check key")
             return {"account": account["name"], "status": "verified"}
         with patch("ilb.runner.archive_account", side_effect=execute), contextlib.redirect_stdout(io.StringIO()):
@@ -308,16 +311,13 @@ class MVPTests(unittest.TestCase):
         thread.start()
         try:
             url = f"http://127.0.0.1:{server.server_port}/"
-            with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(url)
-            self.assertEqual(caught.exception.code, 401)
-            caught.exception.close()
-            encoded = base64.b64encode(b"backup:dashboard-secret").decode()
-            req = urllib.request.Request(url, headers={"Authorization": "Basic " + encoded})
+            self.assertEqual(dashboard_request(url.rstrip('/'), '/')[0], 303)
+            cookie = login_cookie(url.rstrip('/'), 'admin', 'dashboard-secret')
+            req = urllib.request.Request(url, headers={"Cookie": cookie})
             with urllib.request.urlopen(req) as response:
                 page = response.read().decode()
-            self.assertIn("tomas", page)
-            self.assertNotIn("key-tomas", page)
+            self.assertIn("john", page)
+            self.assertNotIn("key-john", page)
             self.assertNotIn("dashboard-secret", page)
         finally:
             server.shutdown()
@@ -338,7 +338,7 @@ class MVPTests(unittest.TestCase):
             source.items = []
             result = archive_account(config, config_dir, account, engine, "third")
             self.assertEqual(result["files"], 3)
-            archive = Path(config["backup_root"]) / "tomas"
+            archive = Path(config["backup_root"]) / "john"
             manifest = json.loads((archive / ".ilb/latest.json").read_text())
             for relative, record in manifest["files"].items():
                 self.assertEqual(hashes(archive / relative)[1], record["sha256"])
@@ -363,12 +363,12 @@ class MVPTests(unittest.TestCase):
             account = config["accounts"][0]
             engine = os.environ["ILB_TEST_ENGINE"]
             archive_account(config, config_dir, account, engine, "first")
-            key = config_dir / "tomas.key"
+            key = config_dir / "john.key"
             key.write_text("different-account-key")
             with self.assertRaisesRegex(BackupError, "identity changed"):
                 archive_account(config, config_dir, account, engine, "second")
-            key.write_text("key-tomas")
-            original = next((Path(config["backup_root"]) / "tomas").rglob("*.png"))
+            key.write_text("key-john")
+            original = next((Path(config["backup_root"]) / "john").rglob("*.png"))
             original.write_bytes(b"corrupt")
             with self.assertRaisesRegex(BackupError, "corrupt"):
                 archive_account(config, config_dir, account, engine, "third")

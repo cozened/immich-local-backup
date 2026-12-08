@@ -2,11 +2,11 @@
 """Account configuration changes retain archive identity and never reveal keys."""
 import json
 import os
-import re
 import tempfile
 from pathlib import Path
 
 from .api import Client
+from .labels import label_exists, validate_label
 from .runner import load_config, lock
 from .storage import BackupError, atomic_json, private_text, safe_path
 
@@ -46,13 +46,12 @@ def write_key(path, value, replace=False):
 
 def add(directory, name, url, key):
     directory = Path(directory)
-    if not re.fullmatch(r'[a-z][a-z0-9_-]{0,39}', name):
-        raise BackupError('Use a lowercase account label, up to 40 letters, numbers, underscores or hyphens')
+    validate_label(name)
     Client(url, 'validation-only')
     key = key_value(key)
     with lock(directory):
         config = load_config(directory)
-        if any(a['name'] == name for a in config['accounts']):
+        if label_exists(config['accounts'], name):
             raise BackupError('That account label is already configured')
         # Do not reassign an existing identity folder by adding a new label.
         path = safe_path(directory, f'keys/{name}.key')

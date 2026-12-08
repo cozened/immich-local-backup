@@ -24,10 +24,10 @@ docker run --rm -it --user 99:100 \
 docker exec immich-local-backup python -m ilb.entrypoint run
 ```
 
-6. Dashboard username: `backup`. Read its password locally from the configuration folder's `dashboard-token`. Configure SMTP in `settings.json` and test:
+6. Fresh dashboard username: `admin` (existing logins are retained). Display the saved login locally with `docker exec immich-local-backup python -m ilb.entrypoint password`. Custom passwords need at least 4 characters. Configure SMTP in `settings.json` and test:
 
 ```bash
 docker exec immich-local-backup python -m ilb.entrypoint test-email
 ```
 
-The local pilot image does not receive registry update notifications. The [release tooling](RELEASING.md) prepares versioned images and a beta update channel once a registry is selected and publication is completed. Preserve config/archive data when replacing the container. Stop it before moving folders, retain ownership and private permissions, and update mappings together. Use TLS or an SSH tunnel when appropriate; do not expose it to the public Internet.
+The local pilot image does not receive registry update notifications. The [release tooling](RELEASING.md) prepares versioned images and a beta update channel once a registry is selected and publication is completed. Preserve config/archive data when replacing the container. Stop it before moving folders, retain ownership and archive access permissions, and update mappings together. Use TLS or an SSH tunnel when appropriate; do not expose it to the public Internet.

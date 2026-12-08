@@ -1,23 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import base64
 import contextlib
 import datetime as dt
 import hmac
 import html
 import json
-import secrets
 import threading
 import time
 import urllib.parse
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from . import accounts
+from .auth import Sessions
 from .setup import initialize as initialize_web
 from .control import job_state, request as request_control
 from .notify import send
 from .runner import database, load_config, lock, run
+from .schedule import WEEKDAYS, description, next_run, validate_schedule
 from .storage import BackupError, atomic_json, private_text, safe_path
 
 
@@ -27,10 +27,10 @@ def esc(value):
 
 def byte_size(value):
     value = float(value or 0)
-    for unit in ('B', 'KiB', 'MiB', 'GiB', 'TiB'):
-        if value < 1024 or unit == 'TiB':
+    for unit in ('B', 'kB', 'MB', 'GB', 'TB'):
+        if value < 1000 or unit == 'TB':
             return f'{value:,.1f} {unit}'
-        value /= 1024
+        value /= 1000
 
 
 def time_text(value, zone='UTC'):
@@ -40,6 +40,18 @@ def time_text(value, zone='UTC'):
         return dt.datetime.fromisoformat(value).astimezone(ZoneInfo(zone)).strftime('%d %b %Y · %H:%M:%S %Z')
     except (ValueError, TypeError):
         return str(value)
+
+
+def next_start_text(config, now, last_started, busy=False):
+    if not config.get('schedule_enabled', True):
+        return 'Automatic backups are disabled.'
+    if not any(account.get('enabled', True) for account in config['accounts']):
+        return 'No accounts enabled for automatic backups.'
+    upcoming = next_run(config, now, last_started)
+    if upcoming <= now.astimezone(dt.timezone.utc):
+        return 'Backup is due; waiting for the current run to finish.' if busy else 'Backup is due now; the scheduler checks every 30 seconds.'
+    local = upcoming.astimezone(ZoneInfo(config.get('timezone', 'UTC')))
+    return 'Next automatic backup: ' + local.strftime('%A %d %b %Y · %H:%M %Z')
 
 
 CSS = '''
@@ -56,18 +68,20 @@ button,.button{font:inherit;border:1px solid #425a60;border-radius:8px;backgroun
 button.primary{background:#b5edcf;color:#10261b;border-color:#b5edcf;font-weight:650}button.danger{background:#492f33;border-color:#87545c}button:disabled{opacity:.45;cursor:default}
 label{display:block;color:#d7e5e1;margin:15px 0 6px}input,select{font:inherit;background:#10191c;color:#edf3f1;border:1px solid #456068;border-radius:7px;padding:10px 12px;width:100%;max-width:650px}
 input[type=checkbox]{width:auto;margin-right:8px}.check{display:flex;align-items:center;gap:5px}.form-footer{margin-top:18px}.badge{display:inline-block;padding:4px 9px;border-radius:20px;background:#2b3b40;color:#c9dad7;font-size:13px}
+fieldset{border:1px solid #456068;border-radius:8px;margin:20px 0;padding:14px;max-width:650px}legend{padding:0 8px;color:#d7e5e1}.weekdays{display:flex;flex-wrap:wrap;gap:8px 20px}.weekdays label{margin:4px 0}
+form:has(#frequency option[value="daily"]:checked) #weekly-days{display:none}
 .badge.verified{background:#25473a;color:#b5edcf}.badge.failed,.badge.interrupted{background:#502e34;color:#ffccd2}.badge.running,.badge.paused{background:#41402a;color:#f5e6a5}
 .notice{padding:15px 18px;border:1px solid #45675c;border-radius:9px;background:#20382e;margin:0 0 24px}.error{border-color:#87545c;background:#402b30}
 .history{margin-top:12px;padding-top:16px;border-top:1px solid #314147}.history p{margin:6px 0}.pair{display:grid;grid-template-columns:1fr 1fr;gap:20px}.wrap{overflow-wrap:anywhere}
 footer{color:#91a8a3;font-size:13px;margin-top:28px}details summary{cursor:pointer;color:#b5d7cc}dl{margin:8px 0}dt{color:#a7bab7;font-size:13px}dd{margin:4px 0 14px}
+.login-shell{min-height:100vh;display:grid;place-items:center;padding:24px}.login-card{width:100%;max-width:440px;padding:32px}.login-card .brand{margin-bottom:28px}.login-card h1{font-size:26px}.login-card input{max-width:none}.login-card button{width:100%;margin-top:24px}.login-card .muted{margin-bottom:20px}.logout{margin-top:24px}.logout button{padding:8px 12px}
 @media(max-width:760px){.shell{display:block}aside{padding:18px 20px;border-right:0;border-bottom:1px solid #2b393e}.brand{margin:0 0 12px;font-size:18px}.brand span{display:inline}nav{display:flex;gap:8px}nav a{padding:8px}main{padding:25px 18px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.metric{font-size:22px}.pair{grid-template-columns:1fr}}
 '''
 
 
-def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiver', source_dir='/usr/share/immich-local-backup', backup_root='/backups', username='backup'):
+def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiver', source_dir='/usr/share/immich-local-backup', backup_root='/backups', username='admin', secure_cookies=False):
     config_dir = Path(config_dir)
-    failures = {}
-    csrf = secrets.token_urlsafe(32)
+    sessions = Sessions(username, token, secure=secure_cookies)
     worker_lock = threading.Lock()
     workers = []
     closing = threading.Event()
@@ -118,35 +132,54 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
             pass
 
         def authorized(self):
-            who = self.client_address[0]
-            now = time.monotonic()
-            if failures.get(who, (0, 0))[0] >= 10 and now - failures[who][1] < 60:
-                self.respond(429, 'text/plain', b'Wait before trying again.\n')
-                return False
-            valid = False
-            try:
-                scheme, data = self.headers.get('Authorization', '').split(' ', 1)
-                decoded = base64.b64decode(data, validate=True).decode()
-                supplied_user, password = decoded.split(':', 1)
-                valid = scheme == 'Basic' and hmac.compare_digest(supplied_user.encode(), username.encode()) and hmac.compare_digest(password.encode(), token.encode())
-            except (ValueError, UnicodeError):
-                pass
-            if not valid:
-                if len(failures) > 1000:
-                    failures.clear()
-                count, when = failures.get(who, (0, 0))
-                failures[who] = (count + 1 if now - when < 60 else 1, now)
-                self.respond(401, 'text/plain', b'', {'WWW-Authenticate': 'Basic realm="Immich Local Backup"'})
-                return False
-            failures.pop(who, None)
-            return True
+            self.session_id = sessions.read_cookie(self.headers.get('Cookie'))
+            self.session = sessions.lookup(self.session_id)
+            if self.session and self.session['authenticated']:
+                self.csrf = self.session['csrf']
+                return True
+            self.respond(303, 'text/plain', b'', {'Location': '/login'})
+            return False
+
+        def render_login(self, message='', status=200):
+            previous = sessions.read_cookie(self.headers.get('Cookie'))
+            entry = sessions.lookup(previous)
+            if entry and entry['authenticated']:
+                self.respond(303, 'text/plain', b'', {'Location': '/'})
+                return
+            value, entry = (previous, entry) if entry else sessions.issue(previous=previous)
+            notice = f'<div role="alert" class="notice error">{esc(message)}</div>' if message else ''
+            body = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · Immich Local Backup</title><style>{CSS}</style></head>'
+                    '<body><main class="login-shell"><section class="card login-card"><div class="brand">Immich <span>Local Backup</span></div><h1>Sign in</h1>'
+                    '<p class="muted">Manage your local photo backup.</p>'
+                    f'{notice}<form method="post" action="/login" autocomplete="on"><input type="hidden" name="csrf" value="{entry["csrf"]}">'
+                    '<label for="username">Username</label><input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64" autofocus>'
+                    '<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="4096">'
+                    '<button class="primary" type="submit">Sign in</button></form></section></main></body></html>').encode()
+            self.respond(status, 'text/html; charset=utf-8', body, {'Set-Cookie': sessions.cookie(value)})
+
+        def login(self, data):
+            previous = sessions.read_cookie(self.headers.get('Cookie'))
+            entry = sessions.lookup(previous)
+            if not entry or not hmac.compare_digest(data.get('csrf', '').encode(), entry['csrf'].encode()):
+                self.respond(403, 'text/plain', b'Sign-in form expired; reload the sign-in page and try again.\n')
+                return
+            result = sessions.credentials(self.client_address[0], data.get('username', ''), data.get('password', ''))
+            if result != 'valid':
+                message = 'Too many attempts. Wait a minute and try again.' if result == 'limited' else 'Username or password is incorrect.'
+                self.render_login(message, 429 if result == 'limited' else 401)
+                return
+            value, _ = sessions.issue(authenticated=True, previous=previous)
+            self.respond(303, 'text/plain', b'', {'Location': '/', 'Set-Cookie': sessions.cookie(value)})
 
         def do_GET(self):
             if self.path == '/healthz':
                 self.respond(200, 'text/plain', b'alive\n')
                 return
             route = urllib.parse.urlsplit(self.path).path
-            if route not in ('/', '/accounts', '/settings', '/setup', '/source.tar.gz', '/license'):
+            if route == '/login':
+                self.render_login()
+                return
+            if route not in ('/', '/accounts', '/settings', '/setup', '/about', '/source.tar.gz', '/license'):
                 self.respond(404, 'text/plain', b'Page not found.\n')
                 return
             if not self.authorized():
@@ -160,6 +193,9 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                     return
                 headers = {'Content-Disposition': 'attachment; filename="immich-local-backup-source.tar.gz"'} if route == '/source.tar.gz' else None
                 self.respond(200, 'application/gzip' if route == '/source.tar.gz' else 'text/plain; charset=utf-8', payload, headers)
+                return
+            if route == '/about':
+                self.render_about()
                 return
             if not (config_dir / 'settings.json').exists():
                 self.render_setup()
@@ -180,18 +216,51 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                 self.respond(503, 'text/plain', b'Status unavailable; check local configuration.\n')
 
         def form(self, action, content, label, style='', disabled=False):
-            return (f'<form method="post" action="{action}"><input type="hidden" name="csrf" value="{csrf}">{content}'
+            return (f'<form method="post" action="{action}"><input type="hidden" name="csrf" value="{self.csrf}">{content}'
                     f'<button class="{style}" type="submit" {"disabled" if disabled else ""}>{label}</button></form>')
+
+        def navigation(self, route):
+            return ''.join(f'<a href="{path}" class="{"active" if path == route else ""}">{name}</a>' for path, name in (('/', 'Overview'), ('/accounts', 'Accounts'), ('/settings', 'Settings'), ('/about', 'About')))
+
+        def render_about(self):
+            content = ('<section class="card"><h2>How your backup works</h2>'
+                       '<p>Immich Local Backup saves original photos and videos from your Immich accounts to storage you control. It runs as a Docker container; Unraid uses the same app with an optional template and notification helper.</p>'
+                       '<ol><li>Add each account with its own read/download API key. Each account gets a separate archive folder.</li>'
+                       '<li>Start a backup yourself or enable a daily or weekly schedule. The app checks existing originals and downloads new media.</li>'
+                       '<li>After downloading, the app checks the server inventory again and verifies file checksums. A run is marked <strong>Verified</strong> only when every enabled account passes.</li></ol>'
+                       '<p>Originals already archived are retained when removed from Immich. This app does not edit or delete remote photos.</p></section>'
+                       '<section class="card"><h2>Powered by PixelUnion’s immich-archiver</h2>'
+                       '<p>Downloads use <a href="https://github.com/pixelunioneu/immich-archiver" rel="noreferrer">immich-archiver by PixelUnion</a>. '
+                       'This image bundles upstream revision <a href="https://github.com/pixelunioneu/immich-archiver/commit/05d0522d0bf35a2440d624a9735df8edfb4e8a5f" rel="noreferrer"><code>05d0522</code></a> '
+                       'with local changes for safe file paths, download checksum checks and write-error handling.</p>'
+                       '<p>Immich Local Backup adds account management, scheduling, backup controls, archive verification, history and notifications around that download engine. The bundled engine is pinned; it is not automatically replaced with the latest upstream version.</p>'
+                       '<p class="muted">This is an independent project. No endorsement by Immich or PixelUnion is implied.</p></section>'
+                       '<section class="card"><h2>Your files and recovery</h2>'
+                       '<p>Your originals are ordinary files in <code>/backups/&lt;account&gt;/&lt;year&gt;/&lt;year&gt;-&lt;month&gt;/</code>. '
+                       'Open or copy them directly, even without this app or access to your Immich provider. To rebuild a photo library, upload the originals into a new account.</p>'
+                       '<p>This version focuses on original photos and videos. It does not back up the Immich database or provide a complete restore of albums, faces, sharing or account settings. Metadata sidecars do not recreate all of that state.</p>'
+                       '<p>Verification checks file integrity; also try opening or restoring sample photos and videos. Keep another copy on separate storage.</p></section>'
+                       '<section class="card"><h2>Notifications and source code</h2>'
+                       '<p>Results can go through Unraid notifications or configured SMTP. Queued or dispatched notifications do not prove an email arrived. Test receipt; independent monitoring for a missed backup is not built in yet.</p>'
+                       '<p>The app is licensed under <a href="/license">GNU AGPL-3.0-only</a>. '
+                       '<a href="/source.tar.gz">Download the source supplied with this image</a>, including the modified archiver and build inputs. '
+                       'Your API keys, settings and backed-up photos are excluded.</p></section>')
+            body = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>About · Immich Local Backup</title><style>{CSS}</style></head>'
+                    f'<body><div class="shell"><aside><div class="brand">Immich <span>Local Backup</span></div><nav>{self.navigation("/about")}</nav>{self.form("/logout", "", "Sign out", "logout")}</aside>'
+                    '<main><h1>About Immich Local Backup</h1><p class="muted">How your originals reach local storage, and what this backup protects.</p>'
+                    f'{content}</main></div></body></html>').encode()
+            self.respond(200, 'text/html; charset=utf-8', body)
 
         def render_setup(self, message='', error=False, status=200):
             notice = f'<div role="status" class="notice {"error" if error else ""}">{esc(message)}</div>' if message else ''
-            fields = ('<label for="setup-name">Account label</label><input id="setup-name" name="name" required pattern="[a-z][a-z0-9_-]{0,39}" maxlength="40" placeholder="For example, tomas">'
-                      '<label for="setup-url">Immich server</label><input id="setup-url" name="url" type="url" required value="https://myndir.pixelunion.eu" maxlength="2048">'
+            fields = ('<label for="setup-name">Account label</label><input id="setup-name" name="name" required maxlength="40" placeholder="John Doe">'
+                      '<p><small>ASCII letters, numbers, spaces, underscores and hyphens; start with a letter and do not end with a space. This becomes the archive folder name.</small></p>'
+                      '<label for="setup-url">Immich server</label><input id="setup-url" name="url" type="url" required placeholder="https://x.pixelunion.eu" maxlength="2048">'
                       '<label for="setup-key">API key</label><input id="setup-key" name="key" type="password" required maxlength="4096" autocomplete="new-password">'
                       '<p><small>Use user.read, asset.read and asset.download permissions. Your key is stored privately and is never displayed after saving.</small></p>')
             form = self.form('/setup/save', fields, 'Save first account', 'primary')
             body = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Set up · Immich Local Backup</title><style>{CSS}</style></head>'
-                    '<body><div class="shell"><aside><div class="brand">Immich <span>Local Backup</span></div><nav>First-time setup</nav></aside><main><h1>Connect your photo library</h1>'
+                    '<body><div class="shell"><aside><div class="brand">Immich <span>Local Backup</span></div><nav>First-time setup<a href="/about">About</a></nav>' + self.form('/logout', '', 'Sign out', 'logout') + '</aside><main><h1>Connect your photo library</h1>'
                     '<p class="muted">Save your first account, test its connection, then start your first local backup.</p>'
                     f'{notice}<section class="card"><h2>First account</h2>{form}</section>'
                     '<p class="muted">The backup folder selected in Docker or Unraid must be empty and dedicated to this app. Existing archives require their original configuration. Setup does not download photos; daily scheduling starts disabled.</p>'
@@ -211,6 +280,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
             except BackupError:
                 busy = True
             active = busy and state and state['state'] in ('running', 'paused')
+            schedule_status = next_start_text(config, dt.datetime.now(dt.timezone.utc), rows[0][1] if rows else None, busy)
             progress_path = safe_path(config_dir, 'progress.json')
             progress = json.loads(progress_path.read_text()) if progress_path.exists() else {}
             account_states = {}
@@ -228,7 +298,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                         old = db.execute("SELECT r.started,e.value FROM runs r,json_each(r.summary) e WHERE json_extract(e.value,'$.account')=? AND json_extract(e.value,'$.status')='verified' ORDER BY r.started DESC LIMIT 1", (account['name'],)).fetchone()
                         if old:
                             last_verified[account['name']] = (old[0], json.loads(old[1]))
-            tabs = ''.join(f'<a href="{path}" class="{"active" if path == route else ""}">{name}</a>' for path, name in (('/', 'Overview'), ('/accounts', 'Accounts'), ('/settings', 'Settings')))
+            tabs = self.navigation(route)
             notice = f'<div role="status" class="notice {"error" if error else ""}">{esc(message)}</div>' if message else ''
             if route == '/':
                 title, subtitle = 'Your local photo backup', 'Original photos and videos, backed up from your Immich accounts.'
@@ -238,6 +308,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                 status_label = state['state'] if active else (rows[0][3] if rows else 'Ready')
                 content = '<div class="grid">' + ''.join(f'<section class="card"><small>{label}</small><div class="metric">{esc(value)}</div></section>' for label, value in (('Backup status', status_label.title()), ('Accounts enabled', f'{enabled} / {len(config["accounts"])}'), ('Last verified originals', f'{total_files:,}'), ('Last verified size', byte_size(total_bytes)))) + '</div>'
                 content += '<p class="muted">Accounts: ' + esc(', '.join(a['name'] for a in config['accounts'])) + '</p>'
+                content += '<p class="muted">' + esc(description(config)) + '<br>' + esc(schedule_status) + '</p>'
                 controls = self.form('/jobs/start', '', 'Start backup', 'primary', busy or not enabled)
                 if active:
                     hidden = f'<input type="hidden" name="run" value="{esc(state["run"])}">'
@@ -287,36 +358,43 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                     content += f'<div class="buttons">{buttons}</div><details class="form-footer"><summary>Replace API key</summary>'
                     content += self.form('/accounts/key', hidden + '<label>New API key<input name="key" type="password" required maxlength="4096" autocomplete="new-password"></label><p><small>The key is never displayed after saving. It must belong to the same Immich account.</small></p>', 'Save replacement key', disabled=busy) + '</details></section>'
                 default = config['accounts'][0]['url']
-                fields = ('<label for="new-name">Account label</label><input id="new-name" name="name" required pattern="[a-z][a-z0-9_-]{0,39}" maxlength="40" placeholder="For example, gigja">'
+                fields = ('<label for="new-name">Account label</label><input id="new-name" name="name" required maxlength="40" placeholder="John Doe">'
                           f'<label for="new-url">Immich server</label><input id="new-url" name="url" type="url" required value="{esc(default)}" maxlength="2048">'
                           '<label for="new-key">API key</label><input id="new-key" name="key" type="password" required maxlength="4096" autocomplete="new-password">'
-                          '<p><small>Use user.read, asset.read and asset.download permissions. The label becomes the archive folder name.</small></p>')
+                          '<p><small>Use user.read, asset.read and asset.download permissions. Labels allow ASCII letters, numbers, spaces, underscores and hyphens, starting with a letter and without a trailing space. The label becomes the archive folder name.</small></p>')
                 content += '<section class="card"><h2>Add account</h2>' + self.form('/accounts/add', fields, 'Add account', 'primary', busy) + '</section>'
                 content += '<p class="muted">Disabling an account keeps its key and all existing originals. Account changes are unavailable while a backup is active.</p>'
             else:
                 title, subtitle = 'Settings', 'Choose when backups run and how results are reported.'
                 checked = lambda value: ' checked' if value else ''
-                fields = (f'<label class="check"><input type="checkbox" name="schedule_enabled"{checked(config.get("schedule_enabled", True))}>Enable daily backups</label>'
-                          f'<label for="daily">Daily start time</label><input id="daily" name="daily_at" type="time" required value="{esc(config.get("daily_at", "03:00"))}">'
+                frequency = config.get('schedule_frequency', 'daily')
+                choices = ''.join(f'<option value="{value}"{" selected" if frequency == value else ""}>{label}</option>' for value, label in (('daily', 'Daily'), ('weekly', 'Weekly')))
+                weekdays = ''.join(f'<label class="check"><input type="checkbox" name="weekday_{day}"{checked(day in config.get("schedule_days", [0]))}>{name}</label>' for day, name in enumerate(WEEKDAYS))
+                fields = (f'<p class="muted">{esc(schedule_status)}</p>'
+                          f'<label class="check"><input type="checkbox" name="schedule_enabled"{checked(config.get("schedule_enabled", True))}>Enable automatic backups</label>'
+                          f'<label for="frequency">Frequency</label><select id="frequency" name="schedule_frequency">{choices}</select>'
+                          f'<fieldset id="weekly-days"><legend>Weekly days</legend><p><small>Choose one or more days.</small></p><div class="weekdays">{weekdays}</div></fieldset>'
+                          f'<label for="daily">Start time</label><input id="daily" name="daily_at" type="time" required value="{esc(config.get("daily_at", "03:00"))}">'
                           f'<label for="timezone">Time zone</label><input id="timezone" name="timezone" required maxlength="100" value="{esc(config.get("timezone", "UTC"))}">'
                           f'<label class="check"><input type="checkbox" name="notify_success"{checked(config.get("notify_success", config.get("unraid", {}).get("notify_success", bool(config.get("unraid", {}).get("enabled")))))}>Notify after successful backups</label>'
-                          '<p><small>Enabling the schedule after its start time can run a catch-up backup today. Manual runs count for that day.</small></p>')
+                          '<p><small>The scheduler checks every 30 seconds. Earlier backups do not skip a later scheduled time. A run started at or after it counts, including a failed or stopped run. A missed time catches up on the same selected day; missed earlier days are not replayed.</small></p>')
                 content = '<section class="card"><h2>Schedule</h2>' + self.form('/settings/save', fields, 'Save settings', 'primary', busy) + '</section>'
                 unraid = config.get('unraid', {}).get('enabled')
                 delivery = 'Unraid host notifications' if unraid else ('App SMTP' if config.get('email', {}).get('enabled') else 'Not configured')
                 content += f'<section class="card"><h2>Notifications</h2><p>Delivery: <strong>{delivery}</strong></p><p class="muted">A successful dispatch does not confirm email receipt. Check that the test arrives.</p>'
                 content += self.form('/settings/test-notification', '', 'Send test notification', disabled=not (unraid or config.get('email', {}).get('enabled'))) + '</section>'
                 content += '<section class="card"><h2>Storage</h2><p>Your archive uses the folder mounted as /backups. Change host storage through your Docker or Unraid settings, preserving the marker and archive metadata.</p></section>'
-            refresh = '<meta http-equiv="refresh" content="5;url=/">' if route == '/' and busy else ''
+            refresh_seconds = 5 if busy else (30 if config.get('schedule_enabled', True) and any(a.get('enabled', True) for a in config['accounts']) else None)
+            refresh = f'<meta http-equiv="refresh" content="{refresh_seconds};url=/">' if route == '/' and refresh_seconds else ''
             body = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · Immich Local Backup</title><style>{CSS}</style>{refresh}</head>'
-                    f'<body><div class="shell"><aside><div class="brand">Immich <span>Local Backup</span></div><nav>{tabs}</nav></aside><main><h1>{esc(title)}</h1><p class="muted">{esc(subtitle)}</p>{notice}{content}'
+                    f'<body><div class="shell"><aside><div class="brand">Immich <span>Local Backup</span></div><nav>{tabs}</nav>{self.form("/logout", "", "Sign out", "logout")}</aside><main><h1>{esc(title)}</h1><p class="muted">{esc(subtitle)}</p>{notice}{content}'
                     '<footer>Original-media backup · Keep another copy on separate storage · Trusted LAN or HTTPS access<br>AGPL-3.0-only · <a href="/source.tar.gz">Source code</a> · <a href="/license">License</a></footer></main></div></body></html>').encode()
             self.respond(status, 'text/html; charset=utf-8', body)
 
         def do_POST(self):
-            if not self.authorized():
-                return
             route = self.path
+            if route != '/login' and not self.authorized():
+                return
             location = '/setup' if route.startswith('/setup/') else '/accounts' if route.startswith('/accounts/') else '/settings' if route.startswith('/settings/') else '/'
             try:
                 if self.headers.get_content_type() != 'application/x-www-form-urlencoded' or self.headers.get('Transfer-Encoding'):
@@ -334,12 +412,19 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                 if any(len(v) != 1 for v in fields.values()):
                     raise ValueError()
                 data = {k: v[0] for k, v in fields.items()}
-                if not hmac.compare_digest(data.get('csrf', '').encode(), csrf.encode()):
+                origin = self.headers.get('Origin')
+                if origin and (urllib.parse.urlsplit(origin).scheme not in ('http', 'https') or urllib.parse.urlsplit(origin).netloc != self.headers.get('Host')):
+                    self.respond(403, 'text/plain', b'Cross-origin form rejected.\n')
+                    return
+                if route == '/login':
+                    self.login(data)
+                    return
+                if not hmac.compare_digest(data.get('csrf', '').encode(), self.csrf.encode()):
                     self.respond(403, 'text/plain', b'Form expired or invalid; refresh and try again.\n')
                     return
-                origin = self.headers.get('Origin')
-                if origin and urllib.parse.urlsplit(origin).netloc != self.headers.get('Host'):
-                    self.respond(403, 'text/plain', b'Cross-origin form rejected.\n')
+                if route == '/logout':
+                    sessions.revoke(self.session_id)
+                    self.respond(303, 'text/plain', b'', {'Location': '/login', 'Set-Cookie': sessions.cookie('', clear=True)})
                     return
                 name = data.get('name', '')
                 configured = (config_dir / 'settings.json').exists()
@@ -378,16 +463,13 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                 elif route == '/settings/save':
                     with lock(config_dir):
                         config = load_config(config_dir)
-                        import re
                         daily = data.get('daily_at', '')
                         timezone = data.get('timezone', '').strip()
-                        if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', daily):
-                            raise BackupError('Choose a valid daily start time')
-                        try:
-                            ZoneInfo(timezone)
-                        except (ZoneInfoNotFoundError, ValueError):
-                            raise BackupError('Enter a valid time zone, such as Atlantic/Reykjavik') from None
-                        config.update(daily_at=daily, timezone=timezone, schedule_enabled='schedule_enabled' in data)
+                        frequency = data.get('schedule_frequency', config.get('schedule_frequency', 'daily'))
+                        days = [day for day in range(7) if f'weekday_{day}' in data] if 'schedule_frequency' in data else config.get('schedule_days', [0])
+                        config.update(daily_at=daily, timezone=timezone, schedule_enabled='schedule_enabled' in data,
+                                      schedule_frequency=frequency, schedule_days=days)
+                        validate_schedule(config)
                         config['notify_success'] = 'notify_success' in data
                         config.setdefault('unraid', {})['notify_success'] = config['notify_success']
                         atomic_json(config_dir / 'settings.json', config)
@@ -410,6 +492,9 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
             except (ValueError, UnicodeError):
                 self.respond(400, 'text/plain', b'Invalid form. Refresh and try again.\n')
             except Exception:
+                if route == '/login':
+                    self.respond(503, 'text/plain', b'Sign in unavailable; try again.\n')
+                    return
                 if not (config_dir / 'settings.json').exists():
                     self.render_setup('Could not save setup. Check permissions and mounted storage, then retry.', error=True, status=503)
                 else:

@@ -11,10 +11,11 @@ import uuid
 from pathlib import Path
 
 from .notify import send
+from .labels import label_exists, validate_label
 from .runner import database, load_config, lock, run, serve_schedule
 from .storage import BackupError, atomic_json, private_text, safe_path
 from .web import make_server
-from .setup import DEFAULT_DASHBOARD_PASSWORD, dashboard_credentials, saved_credentials
+from .setup import dashboard_credentials, saved_credentials
 
 
 def secret_file(path, value):
@@ -33,30 +34,31 @@ def initialize(directory, backup_root):
         raise BackupError("Configuration already exists; refusing to overwrite it")
     if (backup_root / ".immich-local-backup").exists():
         raise BackupError("Storage already initialized; recover the existing configuration")
-    url = input("Immich URL [https://myndir.pixelunion.eu]: ").strip() or "https://myndir.pixelunion.eu"
-    names = input("Account labels [tomas,gigja,jonthor,odinn]: ").strip() or "tomas,gigja,jonthor,odinn"
+    url = input("Immich URL (for example, https://x.pixelunion.eu): ").strip()
+    from .api import Client
+    Client(url, "validation-only")
+    names = input("Account labels (comma-separated, for example John Doe): ").strip()
     accounts = []
     keys = directory / "keys"
     keys.mkdir(exist_ok=True, mode=0o700)
     for name in names.split(","):
         name = name.strip()
-        import re
-        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", name) or any(a["name"] == name for a in accounts):
-            raise BackupError("Use unique lowercase account labels")
+        validate_label(name)
+        if label_exists(accounts, name):
+            raise BackupError("Use unique account labels, regardless of letter case")
         value = getpass.getpass(f"API key for {name} (hidden): ").strip()
         if not value or "\n" in value or "\r" in value:
             raise BackupError("Invalid API key")
         secret_file(keys / f"{name}.key", value)
         accounts.append({"name": name, "url": url, "key_file": f"keys/{name}.key"})
-    token = DEFAULT_DASHBOARD_PASSWORD
-    secret_file(directory / "dashboard-token", token)
+    username, _ = dashboard_credentials(directory)
     destination_id = str(uuid.uuid4())
     secret_file(backup_root / ".immich-local-backup", destination_id)
     atomic_json(directory / "settings.json", {
         "format": 1, "accounts": accounts, "backup_root": str(backup_root),
         "destination_id": destination_id, "daily_at": "03:00", "timezone": "Atlantic/Reykjavik",
         "minimum_free_bytes": 2 * 1024**3, "job_timeout_hours": 48, "email": {"enabled": False}})
-    print("Initialized. Dashboard username: backup. Password is in the private dashboard-token file.")
+    print(f"Initialized. Dashboard username: {username}. Use the password command to display the saved login locally.")
     print("Email alerts are disabled until configured. Run a manual backup before scheduling.")
 
 
@@ -64,10 +66,10 @@ def add_account(directory):
     directory = Path(directory)
     with lock(directory):
         config = load_config(directory)
-        import re
         name = input("New account label: ").strip()
-        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", name) or any(a["name"] == name for a in config["accounts"]):
-            raise BackupError("Use a new unique lowercase account label")
+        validate_label(name)
+        if label_exists(config["accounts"], name):
+            raise BackupError("Use a new unique account label, regardless of letter case")
         default = config["accounts"][0]["url"]
         url = input(f"Immich URL [{default}]: ").strip() or default
         from .api import Client
@@ -104,7 +106,7 @@ def main():
     args = parser.parse_args()
     if (args.command == "unraid-ack") != (args.notification_id is not None):
         parser.error("Only unraid-ack requires a notification ID")
-    if args.command != "serve":
+    if args.command not in {"serve", "init"}:
         for name in ("ILB_SETUP_PASSWORD", "ILB_ADMIN_USERNAME", "ILB_ADMIN_PASSWORD"):
             os.environ.pop(name, None)
     stop = threading.Event()
@@ -164,7 +166,10 @@ def main():
                 print("Default password:", password, flush=True)
                 print("You can change this shared default through Admin username/password in Docker or Unraid settings.", flush=True)
             username, token = dashboard_credentials(args.config, on_default=initial_login)
-            server = make_server(args.config, token, ("0.0.0.0", 8080), args.engine, backup_root=args.backup_root, username=username)
+            cookie_secure = os.environ.get('ILB_COOKIE_SECURE', 'false')
+            if cookie_secure not in ('true', 'false'):
+                raise BackupError('ILB_COOKIE_SECURE must be true or false')
+            server = make_server(args.config, token, ("0.0.0.0", 8080), args.engine, backup_root=args.backup_root, username=username, secure_cookies=cookie_secure == 'true')
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             print("Dashboard listening on port 8080; scheduling follows saved settings", flush=True)

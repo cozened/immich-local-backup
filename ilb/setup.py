@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .accounts import key_value, write_key
 from .api import Client
+from .labels import validate_label
 from .runner import lock
 from .storage import BackupError, atomic_json, private_text, safe_path
 
@@ -47,6 +48,7 @@ def credential_lock(directory):
         yield
 
 
+DEFAULT_DASHBOARD_USERNAME = 'admin'
 DEFAULT_DASHBOARD_PASSWORD = 'immich-backup'
 
 
@@ -63,13 +65,13 @@ def dashboard_credentials(directory, on_default=None):
     if username_override:
         valid_username(username_override)
     if password_override and not valid_password(password_override):
-        raise BackupError('Dashboard password must contain 12–4096 characters, without leading/trailing whitespace or newlines')
+        raise BackupError('Dashboard password must contain 4–4096 characters, without leading/trailing whitespace or newlines')
     defaulted = False
     with credential_lock(directory):
         auth = safe_path(directory, 'dashboard-auth.json')
         legacy = safe_path(directory, 'dashboard-token')
         exists = auth.exists() or legacy.exists()
-        username, password = saved_credentials(directory) if exists else ('backup', '')
+        username, password = saved_credentials(directory) if exists else (DEFAULT_DASHBOARD_USERNAME, '')
         username = username_override or username
         password = password_override or password or initial_password
         if not exists and not password:
@@ -78,20 +80,20 @@ def dashboard_credentials(directory, on_default=None):
             password = DEFAULT_DASHBOARD_PASSWORD
             defaulted = True
         if not exists and not valid_password(password):
-            raise BackupError('First start: set ILB_ADMIN_PASSWORD to at least 12 characters, or initialize locally with init')
+            raise BackupError('First start: set ILB_ADMIN_PASSWORD to at least 4 characters, or initialize locally with init')
         if username_override or password_override:
             # Commit the pair atomically: an interrupted rotation never mixes two logins.
             if not auth.exists() or saved_credentials(directory) != (username, password):
                 atomic_json(auth, {'username': username, 'password': password})
         elif not exists:
-            write_key(legacy, password)
+            atomic_json(auth, {'username': username, 'password': password})
     if defaulted and on_default:
         on_default(username, password)
     return username, password
 
 
 def valid_password(value):
-    return 12 <= len(value) <= 4096 and value == value.strip() and not any(c in value for c in '\r\n\x00')
+    return 4 <= len(value) <= 4096 and value == value.strip() and not any(c in value for c in '\r\n\x00')
 
 
 def dashboard_token(directory):
@@ -99,10 +101,8 @@ def dashboard_token(directory):
 
 
 def initialize(directory, archive_root, name, url, key):
-    import re
     directory, archive = Path(directory), Path(archive_root).absolute()
-    if not re.fullmatch(r'[a-z][a-z0-9_-]{0,39}', name):
-        raise BackupError('Use a lowercase account label, up to 40 letters, numbers, underscores or hyphens')
+    validate_label(name)
     Client(url, 'validation-only')
     key = key_value(key)
     with lock(directory):

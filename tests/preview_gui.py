@@ -19,9 +19,9 @@ def main():
         (archive / '.immich-local-backup').write_text('preview-only')
         (config / 'keys').mkdir(mode=0o700)
         accounts = []
-        for name in ('tomas', 'jonthor'):
+        for name in ('John Doe', 'Jane Doe'):
             key = config / f'keys/{name}.key'
-            key.write_text('key-' + name)
+            key.write_text('synthetic-key-' + str(len(accounts)))
             key.chmod(0o600)
             accounts.append({'name': name, 'url': source.url, 'key_file': f'keys/{name}.key'})
         atomic_json(config / 'settings.json', {

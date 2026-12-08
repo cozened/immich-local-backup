@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import base64
 import io
 import json
 import os
@@ -13,6 +12,7 @@ from pathlib import Path
 
 from ilb.storage import atomic_json
 from ilb.web import make_server
+from tests.http_session import login_cookie, request
 
 
 class SourceOfferTests(unittest.TestCase):
@@ -34,34 +34,31 @@ class SourceOfferTests(unittest.TestCase):
             thread.start()
             try:
                 base = f'http://127.0.0.1:{server.server_port}'
-                auth = 'Basic ' + base64.b64encode(b'backup:test-token').decode()
+                auth = login_cookie(base, 'admin', 'test-token')
                 for route in ('/source.tar.gz', '/license'):
-                    with self.assertRaises(urllib.error.HTTPError) as caught:
-                        urllib.request.urlopen(base + route)
-                    self.assertEqual(caught.exception.code, 401)
-                    caught.exception.close()
-                request = urllib.request.Request(base + '/source.tar.gz', headers={'Authorization': auth})
-                with urllib.request.urlopen(request) as response:
+                    self.assertEqual(request(base, route)[0], 303)
+                req = urllib.request.Request(base + '/source.tar.gz', headers={'Cookie': auth})
+                with urllib.request.urlopen(req) as response:
                     self.assertEqual(response.read(), b'fixed-test-source-archive')
                     self.assertEqual(response.headers['Content-Type'], 'application/gzip')
                     self.assertIn('attachment;', response.headers['Content-Disposition'])
-                request = urllib.request.Request(base + '/license', headers={'Authorization': auth})
-                with urllib.request.urlopen(request) as response:
+                req = urllib.request.Request(base + '/license', headers={'Cookie': auth})
+                with urllib.request.urlopen(req) as response:
                     self.assertIn(b'GNU AFFERO', response.read())
-                request = urllib.request.Request(base + '/', headers={'Authorization': auth})
-                with urllib.request.urlopen(request) as response:
+                req = urllib.request.Request(base + '/', headers={'Cookie': auth})
+                with urllib.request.urlopen(req) as response:
                     body = response.read()
                     self.assertIn(b'href="/source.tar.gz"', body)
                     self.assertIn(b'AGPL-3.0-only', body)
                     self.assertNotIn(b'runtime-private-key', body)
-                request = urllib.request.Request(base + '/source.tar.gz/../test.key', headers={'Authorization': auth})
+                req = urllib.request.Request(base + '/source.tar.gz/../test.key', headers={'Cookie': auth})
                 with self.assertRaises(urllib.error.HTTPError) as caught:
-                    urllib.request.urlopen(request)
+                    urllib.request.urlopen(req)
                 self.assertEqual(caught.exception.code, 404)
                 caught.exception.close()
                 (source / 'source.tar.gz').unlink()
                 with self.assertRaises(urllib.error.HTTPError) as caught:
-                    urllib.request.urlopen(urllib.request.Request(base + '/source.tar.gz', headers={'Authorization': auth}))
+                    urllib.request.urlopen(urllib.request.Request(base + '/source.tar.gz', headers={'Cookie': auth}))
                 self.assertEqual(caught.exception.code, 503)
                 self.assertNotIn(b'runtime-private-key', caught.exception.read())
                 caught.exception.close()

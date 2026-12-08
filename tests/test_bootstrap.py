@@ -15,6 +15,21 @@ from unittest.mock import patch
 
 @unittest.skipUnless(os.environ.get('ILB_TEST_BOOTSTRAP') == 'yes', 'Run only inside the dedicated disposable root test container')
 class BootstrapTests(unittest.TestCase):
+    def test_share_group_can_read_archive_metadata_but_not_dashboard_credentials(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            root.chmod(0o755)
+            config, archive = root / 'config', root / 'archive'
+            config.mkdir()
+            archive.mkdir()
+            archive.chmod(0o770)
+            prepare_mount(config, 99, 100)
+            prepare_mount(archive, 99, 100, private=False)
+            code = 'from pathlib import Path; from ilb.storage import atomic_json; import sys,os; os.umask(0o077); atomic_json(Path(sys.argv[1])/"photo.json", {"photo":"synthetic-original"}, archive=True); atomic_json(Path(sys.argv[2])/"dashboard-auth.json", {"password":"private"})'
+            subprocess.run([sys.executable, '-c', code, str(archive), str(config)], user=99, group=100, extra_groups=[], check=True)
+            reader = 'from pathlib import Path; import sys; assert "synthetic-original" in Path(sys.argv[1]).read_text();\ntry: Path(sys.argv[2]).read_text()\nexcept PermissionError: pass\nelse: raise AssertionError("Credentials readable by share user")'
+            subprocess.run([sys.executable, '-c', reader, str(archive / 'photo.json'), str(config / 'dashboard-auth.json')], user=1000, group=100, extra_groups=[], check=True)
+
     def test_only_empty_root_owned_mount_is_changed(self):
         self.assertEqual(os.geteuid(), 0)
         with tempfile.TemporaryDirectory() as temporary:
@@ -30,6 +45,13 @@ class BootstrapTests(unittest.TestCase):
             prepare_mount(empty, 99, 100)
             self.assertEqual(sentinel.read_bytes(), b'keep')
             self.assertEqual(sentinel.stat().st_uid, old.st_uid)
+            archive = base / 'archive'
+            archive.mkdir()
+            archive.chmod(0o2770)
+            os.chown(archive, 0, 100)
+            prepare_mount(archive, 99, 100, private=False)
+            self.assertEqual(archive.stat().st_uid, 99)
+            self.assertEqual(archive.stat().st_mode & 0o7777, 0o2770)
             unknown = base / 'unknown'
             unknown.mkdir()
             (unknown / 'photo.jpg').write_bytes(b'keep')
@@ -56,10 +78,10 @@ class BootstrapTests(unittest.TestCase):
             try:
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
-                    if (config / 'dashboard-token').exists(): break
+                    if (config / 'dashboard-auth.json').exists(): break
                     if process.poll() is not None: break
                     time.sleep(.03)
-                self.assertTrue((config / 'dashboard-token').exists())
+                self.assertTrue((config / 'dashboard-auth.json').exists())
                 status = Path(f'/proc/{process.pid}/status').read_text()
                 self.assertIn('Uid:\t99\t99\t99\t99', status)
                 self.assertIn('Gid:\t100\t100\t100\t100', status)
@@ -69,4 +91,4 @@ class BootstrapTests(unittest.TestCase):
                 process.terminate()
                 out, err = process.communicate(timeout=7)
             self.assertNotIn('private-bootstrap-password', out + err)
-            self.assertEqual((config / 'dashboard-token').stat().st_mode & 0o777, 0o600)
+            self.assertEqual((config / 'dashboard-auth.json').stat().st_mode & 0o777, 0o600)

@@ -5,12 +5,13 @@ set -euo pipefail
 umask 077
 
 BUNDLE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-IMAGE=immich-local-backup:unraid-test-20261207-r7
+IMAGE=immich-local-backup:unraid-test-20261208-r17
 NAME=immich-local-backup
 SETTINGS="$BUNDLE_DIR/.unraid-test.paths"
 CONFIG_DIR=/mnt/user/appdata/immich-local-backup
 BACKUP_DIR=/mnt/user/backups/immich-local-backup
 WEB_PORT=8097
+COOKIE_SECURE=false
 
 die() { echo "Error: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "Run this from the Unraid terminal as root."
@@ -66,6 +67,19 @@ require_ready() {
     common_flags
 }
 
+create_archive_folder() {
+    local path=$1 parent permissions
+    [[ ! -L "$path" ]] || die "Archive folders must not be symlinks."
+    [[ ! -d "$path" ]] || return 0
+    parent=$(dirname -- "$path")
+    create_archive_folder "$parent"
+    permissions=$(stat -c '%a' -- "$parent")
+    # The subshell leaves the helper/config umask private. Default ACLs are
+    # inherited by mkdir; plain POSIX folders follow their parent's mode.
+    (umask "$(printf '%03o' "$((0777 & ~(8#$permissions)))")"; mkdir -- "$path")
+    chown 99:100 -- "$path"
+}
+
 setup() {
     [[ -d /mnt/user ]] || die "The Unraid array/share path /mnt/user is unavailable. Start the array first."
     [[ $(uname -m) == x86_64 ]] || die "This test image is for x86_64 Unraid."
@@ -88,12 +102,16 @@ setup() {
                 fi
             else
                 chown 99:100 -- "$path"
-                chmod 700 -- "$path"
+                [[ "$path" != "$CONFIG_DIR" ]] || chmod 700 -- "$path"
             fi
         else
-            mkdir -p -- "$path"
-            chown 99:100 -- "$path"
-            chmod 700 -- "$path"
+            if [[ "$path" == "$CONFIG_DIR" ]]; then
+                mkdir -p -- "$path"
+                chown 99:100 -- "$path"
+                chmod 700 -- "$path"
+            else
+                create_archive_folder "$path"
+            fi
         fi
     done
     echo "Loading the locally built image (no registry needed)..."
@@ -123,15 +141,15 @@ setup() {
 render_template() {
     TEMPLATE_FILE="$BUNDLE_DIR/unraid.xml"
     # Generate exact folder/port settings using XML escaping, not text substitution.
-    docker run --rm --network none --env CFG="$CONFIG_DIR" --env DEST="$BACKUP_DIR" --env PORT="$WEB_PORT" --env IMAGE="$IMAGE" \
+    docker run --rm --network none --env CFG="$CONFIG_DIR" --env DEST="$BACKUP_DIR" --env PORT="$WEB_PORT" --env IMAGE="$IMAGE" --env COOKIE_SECURE="$COOKIE_SECURE" \
         --mount "type=bind,src=$TEMPLATE_FILE,dst=/template.xml,readonly" --entrypoint python "$IMAGE" -c \
-        'import os,xml.etree.ElementTree as E; t=E.parse("/template.xml"); r=t.getroot(); r.find("Repository").text=os.environ["IMAGE"]; values={"/config":os.environ["CFG"],"/backups":os.environ["DEST"],"8080":os.environ["PORT"]}; [(setattr(x,"text",values[x.get("Target")]),x.set("Default",values[x.get("Target")])) for x in r.findall("Config") if x.get("Target") in values]; print(E.tostring(r,encoding="unicode"))' > "$BUNDLE_DIR/.generated-unraid.xml"
+        'import os,xml.etree.ElementTree as E; t=E.parse("/template.xml"); r=t.getroot(); r.find("Repository").text=os.environ["IMAGE"]; values={"/config":os.environ["CFG"],"/backups":os.environ["DEST"],"8080":os.environ["PORT"],"ILB_COOKIE_SECURE":os.environ["COOKIE_SECURE"]}; [(setattr(x,"text",values[x.get("Target")]),x.set("Default",values[x.get("Target")])) for x in r.findall("Config") if x.get("Target") in values]; print(E.tostring(r,encoding="unicode"))' > "$BUNDLE_DIR/.generated-unraid.xml"
 }
 
 create_container() {
     docker create --name "$NAME" --restart unless-stopped --label "net.unraid.docker.managed=dockerman" \
         --label "net.unraid.docker.webui=http://[IP]:[PORT:8080]/" \
-        -p "$WEB_PORT:8080" "${FLAGS[@]}" "$IMAGE" >/dev/null
+        -p "$WEB_PORT:8080" --env "ILB_COOKIE_SECURE=$COOKIE_SECURE" "${FLAGS[@]}" "$IMAGE" >/dev/null
 }
 
 upgrade() {
@@ -145,6 +163,9 @@ upgrade() {
     [[ -f "$CONFIG_DIR/run.lock" && ! -L "$CONFIG_DIR/run.lock" ]] || die "No existing regular run lock; run/status the old installation first."
     exec 8<>"$CONFIG_DIR/run.lock"
     flock -n 8 || die "A backup is active. Wait for it to finish before upgrading."
+    # Preserve the HTTPS-cookie preference without printing other environment values.
+    COOKIE_SECURE=$(docker inspect --format '{{range .Config.Env}}{{if eq . "ILB_COOKIE_SECURE=true"}}true{{end}}{{end}}' "$NAME")
+    COOKIE_SECURE=${COOKIE_SECURE:-false}
     docker load --input "$BUNDLE_DIR/image.tar"
     common_flags
     docker run --rm --network none "${FLAGS[@]}" --entrypoint python "$IMAGE" -c \
@@ -154,9 +175,10 @@ upgrade() {
     docker rm "$NAME" >/dev/null
     install -m 600 "$BUNDLE_DIR/.generated-unraid.xml" /boot/config/plugins/dockerMan/templates-user/my-immich-local-backup.xml
     create_container
-    if [[ -f /boot/config/plugins/immich-local-backup/notifications.cron ]]; then
+    if [[ -f /boot/config/plugins/immich-local-backup/notifications.cron || -f /boot/config/plugins/dynamix/immich-local-backup.cron ]]; then
         install -m 600 "$BUNDLE_DIR/unraid-test.sh" /boot/config/plugins/immich-local-backup/unraid-test.sh
         install -m 600 "$SETTINGS" /boot/config/plugins/immich-local-backup/.unraid-test.paths
+        register_notification_cron
     fi
     echo "Upgrade complete; container STOPPED. Existing originals, keys and history preserved. Run start when ready."
 }
@@ -231,6 +253,23 @@ notifications() {
     done <<< "$events"
 }
 
+register_notification_cron() {
+    [[ -x /usr/local/sbin/update_cron ]] || die "Unraid update_cron command not found."
+    local cron=/boot/config/plugins/dynamix/immich-local-backup.cron staged entry
+    # Unraid scans dynamix plus registered .plg folders. This Docker helper is
+    # not an installed Unraid plugin, so its own directory is not scanned.
+    entry='*/5 * * * * /bin/bash /boot/config/plugins/immich-local-backup/unraid-test.sh notifications 2>&1 | /usr/bin/logger -t immich-local-backup-notify'
+    install -d /boot/config/plugins/dynamix
+    staged=$(mktemp "$cron.tmp.XXXXXX")
+    if ! printf '%s\n' "$entry" > "$staged" || ! mv -- "$staged" "$cron"; then
+        rm -f -- "$staged"
+        die "Could not save the notification cron entry."
+    fi
+    rm -f -- /boot/config/plugins/immich-local-backup/notifications.cron
+    /usr/local/sbin/update_cron
+    grep -Fqx -- "$entry" /etc/cron.d/root || die "Unraid did not register the notification job in /etc/cron.d/root; automatic forwarding is not confirmed."
+}
+
 enable_notifications() {
     require_ready
     [[ -x /usr/local/sbin/update_cron ]] || die "Unraid update_cron command not found."
@@ -241,9 +280,8 @@ enable_notifications() {
     install -m 600 "$BUNDLE_DIR/unraid-test.sh" "$bridge/unraid-test.sh"
     install -m 600 "$SETTINGS" "$bridge/.unraid-test.paths"
     docker run --rm --network none "${FLAGS[@]}" "$IMAGE" enable-unraid
-    printf '*/5 * * * * /bin/bash /boot/config/plugins/immich-local-backup/unraid-test.sh notifications 2>&1 | /usr/bin/logger -t immich-local-backup-notify\n' > "$bridge/notifications.cron"
-    /usr/local/sbin/update_cron
-    echo "Host notification bridge scheduled every five minutes. Configure Unraid notification categories and run test-notification."
+    register_notification_cron
+    echo "Host notification bridge registered in /etc/cron.d/root for every five minutes. Configure Unraid notification categories and run test-notification."
 }
 
 case "${1:-help}" in

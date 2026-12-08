@@ -54,7 +54,7 @@ index d4531ac..b58f63e 100644
  	"fmt"
  	"io"
  	"os"
-@@ -22,7 +24,7 @@ type FileFetcher func(ctx context.Context, assetID string) (io.ReadCloser, error
+@@ -22,12 +24,12 @@ type FileFetcher func(ctx context.Context, assetID string) (io.ReadCloser, error
  //
  // The transfer (fetch + copy) is retried up to retries times on failure,
  // waiting delay between attempts.
@@ -63,6 +63,12 @@ index d4531ac..b58f63e 100644
  	finalPath := filepath.Join(dir, filename)
  	tempPath := finalPath + ".part"
  
+-	if err := os.MkdirAll(dir, 0o755); err != nil {
++	if err := os.MkdirAll(dir, 0o777); err != nil {
+ 		return fmt.Errorf("creating directory %s: %w", dir, err)
+ 	}
+ 
+ 	var lastErr error
 @@ -40,7 +42,9 @@ func DownloadToFile(ctx context.Context, fetch FileFetcher, assetID, dir, filena
  			}
  		}
@@ -100,6 +106,15 @@ index d4531ac..b58f63e 100644
  }
  
  // WriteSidecar writes rawJSON to filepath.Join(dir, sidecarName(filename)),
+@@ -87,7 +99,7 @@ func WriteSidecar(dir, filename string, rawJSON []byte) error {
+ 	finalPath := filepath.Join(dir, sidecarName(filename))
+ 	tempPath := finalPath + ".part"
+ 
+-	if err := os.WriteFile(tempPath, rawJSON, 0o644); err != nil {
++	if err := os.WriteFile(tempPath, rawJSON, 0o666); err != nil {
+ 		return fmt.Errorf("writing temp sidecar %s: %w", tempPath, err)
+ 	}
+ 	if err := os.Rename(tempPath, finalPath); err != nil {
 diff --git a/internal/archive/pathtemplate.go b/internal/archive/pathtemplate.go
 index 309bf76..ce321be 100644
 --- a/internal/archive/pathtemplate.go

@@ -2,7 +2,7 @@
 
 ## Test the Docker-tab installation without a registry account
 
-The r7 bundle includes a native Docker template and the locally built image. Extract the full bundle on Unraid, then run:
+The r17 bundle includes a native Docker template and the locally built image. Extract the full bundle on Unraid, then run:
 
 ```bash
 bash unraid-test.sh install-template
@@ -10,19 +10,19 @@ bash unraid-test.sh install-template
 
 Choose the dedicated configuration/archive paths and web port. This loads the local image and installs a user template. It does not create/start/stop a container or alter existing data folders.
 
-For a new test, use **Docker → Add Container**, select the `immich-local-backup` template, choose dedicated folders, optionally set your own admin login, and Apply. If an existing installation is running, use a different container name (for example `immich-local-backup-test`), empty dedicated paths and another port such as 8098. Never point two containers at the same config/archive pair. Open WebUI, log in with the selected credentials (username defaults to `backup`), and complete the first-account form. Test the connection, start a supervised backup, then enable the schedule under Settings. The image can prepare new empty root-owned folders, and the app runs under PUID/PGID (99/100 in the Unraid template).
+For a new test, use **Docker → Add Container**, select the `immich-local-backup` template, choose dedicated folders, optionally set your own admin login, and Apply. If an existing installation is running, use a different container name (for example `immich-local-backup-test`), empty dedicated paths and another port such as 8098. Never point two containers at the same config/archive pair. Open WebUI, log in with the selected credentials (username defaults to `admin`), and complete the first-account form. Test the connection, start a supervised backup, then enable the schedule under Settings. The image can prepare new empty root-owned folders, and the app runs under PUID/PGID (99/100 in the Unraid template).
 
 For an existing installation, keep both original paths and the saved dashboard password. Do not create another container with the same name. The bundle's normal `upgrade` command is the simplest migration; the installed native template is available for later Docker GUI edits. Keep the archive and config as a matched pair. A registry-based template is generated only after a real image repository is selected.
 
 The optional pilot helper and notification bridge target the normal `immich-local-backup` container name. For a separately named scratch test, operate it through its own WebUI and Unraid Docker controls; do not enable the host bridge or use the helper's run/start/stop commands against that scratch installation.
 
-The native template uses a short root bootstrap with only CHOWN/SETUID/SETGID/KILL capabilities. It changes ownership only on empty root-owned mount directories, then drops to the application UID/GID before starting the web server. KILL lets Docker's root init process forward shutdown to the non-root app. Existing trees are never recursively chowned or chmodded. Existing folders owned by a different UID require a matching PUID or a separate empty destination.
+The native template uses a short root bootstrap with only CHOWN/SETUID/SETGID/KILL capabilities. It changes ownership only on empty root-owned mount directories, then drops to the application UID/GID before starting the web server. KILL lets Docker's root init process forward shutdown to the non-root app. Configuration directories are prepared as private; archive mount permissions are retained. New archive folders/media follow the destination permissions and default ACLs. Existing trees are never recursively chowned or chmodded. Existing folders owned by a different UID require a matching PUID or a separate empty destination.
 
-Set **Admin username** and **Admin password** in the Unraid template. The username defaults to `backup` when blank on a new installation. A custom password needs at least 12 characters. On a fresh installation, blank password uses the shared default `immich-backup`; changing it is optional. Nonempty values replace the saved dashboard login on startup; blank values retain it, so the fields can be cleared after a successful login. Existing logins remain unchanged when both fields are blank. The old r5 `ILB_SETUP_PASSWORD` still works for first use only. Custom credentials are saved atomically together in mode-600 `dashboard-auth.json`; legacy `dashboard-token` is used only when no new credential file exists. API keys are entered only in the authenticated webpage. Source downloads exclude runtime environment, credentials and media.
+Set **Admin username** and **Admin password** in the Unraid template. The username defaults to `admin` when blank on a new installation. A custom password needs at least 4 characters. On a fresh installation, blank password uses the shared default `immich-backup`; changing it is optional. Nonempty values replace the saved dashboard login on startup; blank values retain it, so the fields can be cleared after a successful login. Existing logins remain unchanged when both fields are blank. The old r5 `ILB_SETUP_PASSWORD` still works for first use only. Custom credentials are saved atomically together in mode-600 `dashboard-auth.json`; legacy `dashboard-token` is used only when no new credential file exists. The browser uses the normal Sign in page, with password-manager autocomplete and cookie sessions. Set HTTPS cookies (`ILB_COOKIE_SECURE=true`) only when accessing through HTTPS; leave false for direct LAN HTTP. API keys are entered only in the authenticated webpage. Source downloads exclude runtime environment, credentials and media.
 
 ## GitHub source and registry
 
-The project owner is `cozened`. The planned source repository is `https://github.com/cozened/immich-local-backup` and images use `ghcr.io/cozened/immich-local-backup`. During the pilot the source can remain private; a public Unraid catalog submission and anonymous image pulls need public source/template and package visibility.
+The project owner is `cozened`. The public source repository is `https://github.com/cozened/immich-local-backup` and images use `ghcr.io/cozened/immich-local-backup`. The source is public. Container registry publication and public package visibility remain separate steps; a source repository alone is not an installable registry release.
 
 Prepare a clean source tree from the development folder:
 
@@ -35,7 +35,7 @@ python3 packaging/release.py prepare \
 
 This only creates local files in `dist/release/`: `github/` contains curated source, license, workflow and native template, with `ca_profile.xml` at its root; `release.json` describes the version/image/source. Research notes, runtime config, API keys, photos, Git metadata and existing artifacts are excluded. No Codeberg mirror or Docker Hub account is required. The older `--codeberg-owner` option remains available for legacy preparation.
 
-The output folder must be empty. Preparation does not create repositories, push code/images, accept terms or submit to Community Applications. The workspace path under `/home/tomas/codeberg/` does not control where Git hosts the project.
+The output folder must be empty. Preparation does not create repositories, push code/images, accept terms or submit to Community Applications. The local workspace path does not control where Git hosts the project.
 
 ## Test and publish
 

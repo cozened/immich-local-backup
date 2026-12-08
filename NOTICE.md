@@ -4,7 +4,7 @@ The image bundles a modified immich-archiver by PixelUnion, licensed under GNU A
 
 Pinned upstream revision: `05d0522d0bf35a2440d624a9735df8edfb4e8a5f`.
 
-Local changes add filename/template/symlink checks, disable HTTP redirects, verify supplied download checksums and check file-sync/close errors. They are private and not accepted or endorsed by PixelUnion.
+Local changes add filename/template/symlink checks, disable HTTP redirects, verify supplied download checksums, check file-sync/close errors, and allow archive directories/sidecars to inherit destination access through their creation modes and the app-supplied child process mask. They are private and not accepted or endorsed by PixelUnion.
 
 Original Immich Local Backup code, documentation and packaging are licensed under GNU Affero General Public License version 3 only (SPDX: AGPL-3.0-only), as stated in LICENSE. Third-party components retain their respective notices and licenses. No endorsement by Immich or PixelUnion is implied.
 

@@ -1,10 +1,20 @@
-# Web dashboard (r3 private pilot)
+# Web dashboard (r17 beta)
 
-Open your configured status port (8097 in the Unraid helper). Fresh installations default to username `backup` and password `immich-backup`, with changing it optional. Existing logins remain valid until changed. In r6, **Unraid → Docker → Immich Local Backup → Edit** has **Admin username** and **Admin password** fields. Enter the desired login and click Apply. Passwords must be at least 12 characters. Nonempty fields replace the saved values when the container starts; blank fields keep their saved values. You can change either field independently. Apply recreates/restarts the container, so finish or stop an active backup first. These are the backup dashboard credentials; they do not change any Immich account.
+Open your configured status port (8097 in the Unraid helper). Fresh installations default to username `admin` and password `immich-backup`, with changing it optional. Existing logins remain valid until changed. Since r6, **Unraid → Docker → Immich Local Backup → Edit** has **Admin username** and **Admin password** fields. Enter the desired login and click Apply. From r8, passwords must be at least 4 characters. Nonempty fields replace the saved values when the container starts; blank fields keep their saved values. You can change either field independently. Apply recreates/restarts the container, so finish or stop an active backup first. These are the backup dashboard credentials; they do not change any Immich account.
 
-The `bash unraid-test.sh password` command displays the saved login locally. Custom credentials are kept together in private mode-600 `dashboard-auth.json`; untouched older installations still use `backup` and `dashboard-token`. Clearing the Unraid fields after a successful login does not remove the saved login. Without the helper, `docker exec immich-local-backup python -m ilb.entrypoint password` displays the login locally. The password field is masked in Unraid; it is still a container environment setting and a private plaintext value on disk. Use a trusted LAN or an HTTPS reverse proxy; HTTP Basic authentication and submitted API keys require TLS beyond a trusted local connection.
+The `bash unraid-test.sh password` command displays the saved login locally. New and updated credentials are kept together in private mode-600 `dashboard-auth.json`; untouched older installations still use `backup` and `dashboard-token`. Clearing the Unraid fields after a successful login does not remove the saved login. Without the helper, `docker exec immich-local-backup python -m ilb.entrypoint password` displays the login locally. The password field is masked in Unraid; it is still a container environment setting and a private plaintext value on disk. Use a trusted LAN or an HTTPS reverse proxy; login credentials, session cookies and submitted API keys require TLS beyond a trusted local connection.
+
+## Dashboard sign-in
+
+From r9, use the Sign in page. Standard `username` and `current-password` autocomplete fields support browser/password-manager autofill, using the same saved login as before. HTTP Basic popups are no longer used. Sign out revokes the current browser session and does not stop a backup.
+
+Sessions expire after 30 minutes without an authenticated request, 12 hours total, or a service restart. Sign in again with your saved credentials. Session values contain no password or API key and are not saved to disk.
+
+Cookies are HttpOnly, SameSite=Strict and limited to the app host/path. For an HTTPS reverse proxy, set `ILB_COOKIE_SECURE=true` (Unraid: **HTTPS cookies**) so cookies are sent only over HTTPS. Leave it false for direct HTTP on your LAN; enabling it there prevents login. Proxy request headers cannot change this setting.
 
 ## Overview
+
+Dashboard sizes use decimal kB, MB, GB and TB (1 GB = 1,000,000,000 bytes), consistently across totals, account cards, progress and backup history. Stored byte counts are unchanged.
 
 - **Start backup** runs all enabled accounts in the service, independently of the browser. Closing the page does not stop it. CLI, schedule and GUI all share the same cross-process lock.
 - **Pause** suspends the local downloader and cooperatively pauses listing, recovery and checksum verification. It never pauses jobs on the remote Immich server. Current filesystem operations or an API request may finish before the pause is acknowledged; an API attempt has a 60-second timeout.
@@ -18,9 +28,11 @@ A paused job still holds the run lock. Configuration changes and upgrades stay b
 
 ## Accounts
 
-Existing Tomas/Jonthor entries appear automatically; no reinitialization or re-entry of keys is needed.
+Fresh setup shows `https://x.pixelunion.eu` as an example only; enter your own server URL. When adding another account, the form starts with your existing configured server URL.
 
-- Add any number of accounts using a unique lowercase folder label, server URL and private API key.
+Existing account entries appear automatically; no reinitialization or re-entry of keys is needed.
+
+- Add any number of accounts using a unique folder label (for example, `John Doe`), your server URL and a private API key. Labels accept 1–40 ASCII letters, numbers, spaces, underscores and hyphens, start with a letter and cannot end with a space. Labels differing only by letter case are treated as duplicates. The archive folder keeps the label exactly as entered; existing labels and folders are unchanged.
 - Saved keys are **write-only in the browser**. Forms never render existing key values or include submitted keys in redirects, errors or logs. Keys remain private mode-600 plaintext files on local storage, not encrypted by the app.
 - Test connection checks account identity and photo listing, without downloading an original or writing remotely. It does not prove original-download permission or backup completeness.
 - Replace API key validates the new key against the archive's bound server/user identity. It rejects another user's key. Before any archive identity has been established, replacement is allowed for an empty account destination so an initially mistyped/revoked key can be fixed.
@@ -31,15 +43,25 @@ Keys need `user.read`, `asset.read`, and `asset.download`. Adding a key makes no
 
 ## Settings
 
-Set the daily time, IANA time zone (for example `Atlantic/Reykjavik`), daily scheduling on/off and success notifications. Defaults remain daily at 03:00 Atlantic/Reykjavik. Enabling a schedule after today's time may start a catch-up run; a manual run counts for that day.
+Choose **Daily** or **Weekly**, a start time, an IANA time zone (for example `Atlantic/Reykjavik`), automatic scheduling on/off and success notifications. Weekly supports one or more weekdays; for example, select Monday and Thursday for two backups each week. Defaults and existing configurations remain daily at 03:00 Atlantic/Reykjavik unless you change them. Overview and Settings show the next automatic run, a due/waiting message, or that automatic backups are disabled. Weekday choices appear immediately when Weekly is selected and are hidden in Daily mode. Switching modes keeps the checked days, including when saving Daily and returning to Weekly later. Weekly days are ignored by daily scheduling. From r15, a backup started before the daily time does not skip a later scheduled run that day. A run started at or after the configured time counts for that occurrence, including failed or stopped runs. Moving the daily time later today allows another automatic run. Enabling a past time may start a catch-up run on the same selected day. Weekly backups do not replay missed earlier days; on an unselected day the next chosen weekday is shown. Settings reload every 30 seconds, so allow up to 30 seconds after the chosen minute. The idle overview refreshes every 30 seconds while scheduling is enabled; active runs refresh every five seconds.
 
-Test notification uses your configured backend. The Unraid host bridge picks up queued messages within five minutes and routes them using Unraid's categories: success notice, stopped/test warning, failed/interrupted alert. An acknowledgement means handed to Unraid, not proof that email arrived. The bridge itself is installed/upgraded on the host; the container cannot configure host SMTP or run privileged host commands.
+Test notification uses your configured backend. The Unraid host bridge picks up queued messages within five minutes and routes them using Unraid's categories: success notice, stopped/test warning, failed/interrupted alert. An acknowledgement means handed to Unraid, not proof that email arrived. From r14, bridge installation checks its generated entry in `/etc/cron.d/root`; that check establishes registration, not delivery. The bridge itself is installed/upgraded on the host; the container cannot configure host SMTP or run privileged host commands.
 
 Storage mounts use Docker/Unraid settings. Fresh containers support authenticated initial account setup in the webpage, using the admin login configured in Unraid. Existing accounts and files are retained. The dashboard does not browse arbitrary host folders or grant itself new host access. A stopped host/app is not independently monitored by this version.
 
+## Archive share access
+
+New account/date folders and media follow the selected archive folder's permissions and default ACLs. Directory access is inherited; ordinary files inherit read/write access without execute bits. The archiver gets its own creation mask, so API keys, dashboard credentials and configuration stay private. Internal `.ilb` state and the archive marker stay private too.
+
+For Unraid SMB access, pre-create/select an archive folder with the access you want. The app preserves that destination's permissions and uses PUID/PGID for ownership (normally nobody/users, 99/100). Container bind mounts cannot inspect the host folder above their mount; host parent/share access is managed in Unraid. Existing archives are not automatically rewritten on upgrade, so an older owner-only archive may need a scoped repair. Keep untrusted writers out of the archive.
+
 ## Request protection
 
-Every state-changing action requires dashboard authentication, a per-service random CSRF token and a bounded form POST. GET requests never change settings or job state. Responses use no-store caching, escaping, a restrictive content policy and same-origin referrer policy. No API-key reveal endpoint exists. These checks are covered by synthetic HTTP tests; this is not a third-party security audit or a public Internet deployment recommendation.
+Every state-changing action requires dashboard authentication, a random CSRF token bound to that browser session and a bounded form POST. GET requests never change settings or job state. Responses use no-store caching, escaping, a restrictive content policy and same-origin referrer policy. No API-key reveal endpoint exists. These checks are covered by synthetic HTTP tests; this is not a third-party security audit or a public Internet deployment recommendation.
+
+## About
+
+The About page explains how downloads and verification work, file retention, and recovery by opening or re-uploading originals. It credits PixelUnion's immich-archiver, links to the pinned upstream revision, and describes our local engine changes and the app's role. It also explains the original-media scope, database/album restore limitations, notification-delivery limits, and links to the bundled source and license. The page is available after sign-in, including during first-time setup and while a backup is running.
 
 ## License and source
 
