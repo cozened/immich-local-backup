@@ -101,12 +101,12 @@ def main():
     parser = argparse.ArgumentParser(description="Verified local archives of remote Immich originals")
     parser.add_argument("--config", default=os.environ.get("ILB_CONFIG", "/config"))
     parser.add_argument("--engine", default=os.environ.get("ILB_ENGINE", "/usr/local/bin/immich-archiver"))
-    parser.add_argument("command", choices=["init", "run", "serve", "status", "password", "test-email", "add-account", "enable-unraid", "unraid-events", "unraid-ack"])
+    parser.add_argument("command", choices=["init", "run", "serve", "status", "password", "test-email", "add-account", "enable-unraid", "enable-unraid-v2", "unraid-events", "unraid-ack", "unraid-message"])
     parser.add_argument("--backup-root", default=os.environ.get("ILB_BACKUP_ROOT", "/backups"))
     parser.add_argument("notification_id", nargs="?")
     args = parser.parse_args()
-    if (args.command == "unraid-ack") != (args.notification_id is not None):
-        parser.error("Only unraid-ack requires a notification ID")
+    if (args.command in {"unraid-ack", "unraid-message"}) != (args.notification_id is not None):
+        parser.error("Only unraid-ack and unraid-message require a notification ID")
     if args.command not in {"serve", "init"}:
         for name in ("ILB_SETUP_PASSWORD", "ILB_ADMIN_USERNAME", "ILB_ADMIN_PASSWORD"):
             os.environ.pop(name, None)
@@ -128,16 +128,19 @@ def main():
             print("Dashboard username:", username)
             print("Dashboard password (keep private):")
             print(password)
-        elif args.command == "enable-unraid":
+        elif args.command in {"enable-unraid", "enable-unraid-v2"}:
             with lock(args.config):
                 config = load_config(args.config)
-                config["unraid"] = {"enabled": True, "notify_success": True}
+                config.setdefault("unraid", {}).update(enabled=True, bridge_version=2 if args.command == "enable-unraid-v2" else 1)
                 atomic_json(Path(args.config) / "settings.json", config)
             print("Unraid notifications enabled. Install/schedule the host bridge and test delivery.")
         elif args.command == "unraid-events":
             from .unraid import pending
             for ident, event in pending(args.config):
                 print(ident + " " + event["kind"])
+        elif args.command == "unraid-message":
+            from .unraid import encoded_message
+            print(encoded_message(args.config, args.notification_id))
         elif args.command == "unraid-ack":
             from .unraid import acknowledge
             run_id = acknowledge(args.config, args.notification_id)

@@ -233,21 +233,36 @@ notifications() {
     [[ -x "$notify" ]] || die "Unraid notification script not found."
     exec 9>/var/run/immich-local-backup-notify.lock
     flock -n 9 || exit 0
-    local events event_id kind extra severity description
+    local events event_id kind extra severity description encoded invalid subject
     events=$(notification_cli unraid-events) || die "Could not read notification queue."
     while read -r event_id kind extra; do
         [[ -n "$event_id" ]] || continue
         [[ "$event_id" =~ ^[0-9a-f]{32}$ && -z "$extra" ]] || die "Invalid notification queue output."
-        # Only fixed strings reach the root-owned notifier; never evaluate container output.
+        subject=$kind
+        # Detailed reports use bounded printable data, passed as one quoted argument; never evaluated.
         case "$kind" in
             verified) severity=normal; description="Backup completed and original-file integrity checks passed." ;;
             failed) severity=alert; description="Backup failed. Check Immich Local Backup status for details." ;;
             interrupted) severity=alert; description="An unfinished backup was detected. Check status and rerun after investigation." ;;
             stopped) severity=warning; description="Backup stopped by request. Downloaded originals retained; this run is incomplete." ;;
             test) severity=warning; description="Test notification. No backup was performed. Please confirm your configured delivery channels received it." ;;
+            summary|summary_warning|activity)
+                case "$kind" in
+                    summary) severity=normal; subject="backup summary" ;;
+                    summary_warning) severity=warning; subject="backup summary needs attention" ;;
+                    activity) severity=warning; subject="no new media warning" ;;
+                esac
+                encoded=$(notification_cli unraid-message "$event_id") || die "Could not read notification details."
+                [[ ${#encoded} -le 8192 && "$encoded" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || die "Invalid notification encoding."
+                description=$(printf '%s' "$encoded" | /usr/bin/base64 --decode) || die "Invalid notification encoding."
+                [[ -n "$description" && ${#description} -le 6000 ]] || die "Invalid notification size."
+                [[ "$(printf '%s' "$description" | /usr/bin/base64 -w0)" == "$encoded" ]] || die "Invalid notification characters."
+                invalid=$(printf '%s' "$description" | LC_ALL=C tr -d '\12\40-\176')
+                [[ -z "$invalid" ]] || die "Invalid notification characters."
+                ;;
             *) die "Invalid notification kind." ;;
         esac
-        "$notify" -e "Immich Local Backup $event_id" -s "Immich Local Backup: $kind" -d "$description" -i "$severity" || die "Unraid notifier failed; event remains queued."
+        "$notify" -e "Immich Local Backup $event_id" -s "Immich Local Backup: $subject" -d "$description" -i "$severity" || die "Unraid notifier failed; event remains queued."
         notification_cli unraid-ack "$event_id"
         echo "Handed $kind notification to Unraid (email receipt not confirmed)."
     done <<< "$events"
@@ -279,7 +294,7 @@ enable_notifications() {
     # Install a small host helper; the Docker image and all secrets stay off the boot drive.
     install -m 600 "$BUNDLE_DIR/unraid-test.sh" "$bridge/unraid-test.sh"
     install -m 600 "$SETTINGS" "$bridge/.unraid-test.paths"
-    docker run --rm --network none "${FLAGS[@]}" "$IMAGE" enable-unraid
+    notification_cli enable-unraid-v2
     register_notification_cron
     echo "Host notification bridge registered in /etc/cron.d/root for every five minutes. Configure Unraid notification categories and run test-notification."
 }

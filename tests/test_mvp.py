@@ -332,17 +332,27 @@ class MVPTests(unittest.TestCase):
             account = config["accounts"][0]
             result = archive_account(config, config_dir, account, engine, "first")
             self.assertEqual(result["files"], 3)
+            self.assertEqual(result["added_files"], 3)
+            self.assertEqual(result["added_bytes"], sum(len(v) for v in source.content.values()))
             self.assertEqual(source.downloads, 3)
-            archive_account(config, config_dir, account, engine, "second")
+            result = archive_account(config, config_dir, account, engine, "second")
+            self.assertEqual((result["added_files"], result["added_bytes"]), (0, 0))
             self.assertEqual(source.downloads, 3)
+            extra = asset("new-photo.png", PHOTO + b"new-original", "new-photo")
+            source.items.append(extra)
+            source.content[extra["id"]] = PHOTO + b"new-original"
+            added = archive_account(config, config_dir, account, engine, "added")
+            self.assertEqual((added["added_files"], added["added_bytes"]), (1, len(source.content[extra["id"]])))
+            self.assertEqual(source.downloads, 4)
             source.items = []
             result = archive_account(config, config_dir, account, engine, "third")
-            self.assertEqual(result["files"], 3)
+            self.assertEqual(result["added_files"], 0)
+            self.assertEqual(result["files"], 4)
             archive = Path(config["backup_root"]) / "john"
             manifest = json.loads((archive / ".ilb/latest.json").read_text())
             for relative, record in manifest["files"].items():
                 self.assertEqual(hashes(archive / relative)[1], record["sha256"])
-            self.assertEqual(len(list((archive / ".ilb/manifests").glob("*.json"))), 3)
+            self.assertEqual(len(list((archive / ".ilb/manifests").glob("*.json"))), 4)
             self.assertFalse(any(path.startswith("/api/jobs") for _, path in source.requests))
 
     @unittest.skipUnless(os.environ.get("ILB_TEST_ENGINE"), "Set ILB_TEST_ENGINE")

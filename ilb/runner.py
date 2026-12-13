@@ -19,6 +19,7 @@ from .schedule import due, validate_schedule
 from .progress import Progress, local_counts
 from .control import CURRENT, Controller, BackupStopped, checkpoint
 from .notify import send
+from . import reporting
 from .storage import BackupError, archive_directory, atomic_json, private_text, safe_path, verify_archive, reconcile_incomplete
 
 
@@ -178,7 +179,9 @@ def archive_account(config, config_dir, account, engine, run_id):
     atomic_json(path, manifest)
     atomic_json(latest, manifest)
     progress.update("verified", verified_files=manifest["verified_files"], verified_bytes=manifest["verified_bytes"])
+    added = {r["id"]: r for r in manifest["files"].values() if r["id"] not in prior_ids}
     return {"account": name, "status": "verified", "files": manifest["verified_files"],
+            "added_files": len(added), "added_bytes": sum(r["bytes"] for r in added.values()),
             "bytes": manifest["verified_bytes"], "current_assets": manifest["current_assets"], **recovery}
 
 
@@ -232,7 +235,7 @@ def run(config_dir, engine, acquired_lock=None):
             if status != "verified":
                 notification = send(config, config_dir, f"backup {status}",
                                     f"Run {run_id}\n" + json.dumps(results, indent=2), kind=status, run_id=run_id)
-            elif (config.get("unraid", {}).get("enabled") or config.get("email", {}).get("enabled")) and config.get("notify_success", config.get("unraid", {}).get("notify_success", bool(config.get("unraid", {}).get("enabled")))):
+            elif reporting.enabled(config) and reporting.mode(config) == "every_success":
                 notification = send(config, config_dir, "backup verified", "Archive verification passed.",
                                     kind="verified", run_id=run_id)
             else:
@@ -240,7 +243,8 @@ def run(config_dir, engine, acquired_lock=None):
             db.execute("UPDATE runs SET notification=? WHERE id=?", (notification, run_id))
             db.commit()
         print(json.dumps({"run": run_id, "status": status, "accounts": results, "notification": notification}))
-        return status == "verified"
+    reporting_tick(config_dir)
+    return status == "verified"
 
 
 def recover_interrupted(config_dir):
@@ -277,4 +281,13 @@ def serve_schedule(config_dir, engine, stop):
             print(json.dumps({"scheduler_error": str(exc)}), flush=True)
         except Exception:
             print('{"scheduler_error":"Configuration or scheduler failure; inspect local setup"}', flush=True)
+        reporting_tick(config_dir)
         stop.wait(30)
+
+
+def reporting_tick(config_dir):
+    try:
+        reporting.tick(config_dir)
+    except Exception:
+        # Reporting must never change the result of media verification.
+        print('{"notification_error":"Summary or activity reporting failed; inspect notification settings and config storage"}', flush=True)

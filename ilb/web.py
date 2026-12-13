@@ -11,7 +11,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
-from . import accounts
+from . import accounts, reporting
 from .auth import Sessions
 from .setup import initialize as initialize_web, dashboard_cookie_namespace
 from .control import job_state, request as request_control
@@ -70,6 +70,8 @@ label{display:block;color:#d7e5e1;margin:15px 0 6px}input,select{font:inherit;ba
 input[type=checkbox]{width:auto;margin-right:8px}.check{display:flex;align-items:center;gap:5px}.form-footer{margin-top:18px}.badge{display:inline-block;padding:4px 9px;border-radius:20px;background:#2b3b40;color:#c9dad7;font-size:13px}
 fieldset{border:1px solid #456068;border-radius:8px;margin:20px 0;padding:14px;max-width:650px}legend{padding:0 8px;color:#d7e5e1}.weekdays{display:flex;flex-wrap:wrap;gap:8px 20px}.weekdays label{margin:4px 0}
 form:has(#frequency option[value="daily"]:checked) #weekly-days{display:none}
+form:not(:has(#notification-mode option[value="weekly"]:checked)) #summary-weekday{display:none}
+form:has(#notification-mode option[value="issues_only"]:checked) #summary-time,form:has(#notification-mode option[value="every_success"]:checked) #summary-time{display:none}
 .badge.verified{background:#25473a;color:#b5edcf}.badge.failed,.badge.interrupted{background:#502e34;color:#ffccd2}.badge.running,.badge.paused{background:#41402a;color:#f5e6a5}
 .notice{padding:15px 18px;border:1px solid #45675c;border-radius:9px;background:#20382e;margin:0 0 24px}.error{border-color:#87545c;background:#402b30}
 .history{margin-top:12px;padding-top:16px;border-top:1px solid #314147}.history p{margin:6px 0}.pair{display:grid;grid-template-columns:1fr 1fr;gap:20px}.wrap{overflow-wrap:anywhere}
@@ -338,6 +340,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
             elif route == '/accounts':
                 title, subtitle = 'Accounts', 'Manage the accounts included in your local archive.'
                 content = ''
+                report_state = reporting.read_state(config_dir)
                 for account in config['accounts']:
                     name = account['name']
                     verified = last_verified.get(name)
@@ -353,6 +356,11 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                         content += '<p>No verified backup recorded yet.</p>'
                     if last and last[1]['status'] != 'verified':
                         content += f'<p>{esc(last[1].get("error", last[1]["status"]))}</p>'
+                    days = reporting.inactivity(config, account, report_state, dt.datetime.now(dt.timezone.utc))
+                    if days is not None:
+                        content += f'<p class="notice">No new originals recorded for {days} days. Check uploads if new media was expected. File verification is reported separately.</p>'
+                    activity_fields = hidden + f'<label>No-new-media warning after days<input type="number" name="days" min="0" max="3650" value="{esc(account.get("no_new_media_days", ""))}" placeholder="Use global setting"></label><p><small>Leave blank to use Settings. Set 0 to turn this warning off for this account.</small></p>'
+                    content += '<details class="form-footer"><summary>New-media monitoring</summary>' + self.form('/accounts/activity', activity_fields, 'Save monitoring', disabled=busy) + '</details>'
                     buttons = self.form('/accounts/test', hidden, 'Test connection', disabled=busy)
                     target, label = ('false', 'Disable backups') if account.get('enabled', True) else ('true', 'Enable backups')
                     buttons += self.form('/accounts/enable', hidden + f'<input type="hidden" name="enabled" value="{target}">', label, disabled=busy)
@@ -382,13 +390,34 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                           f'<fieldset id="weekly-days"><legend>Weekly days</legend><p><small>Choose one or more days.</small></p><div class="weekdays">{weekdays}</div></fieldset>'
                           f'<label for="daily">Start time</label><input id="daily" name="daily_at" type="time" required value="{esc(config.get("daily_at", "03:00"))}">'
                           f'<label for="timezone">Time zone</label><input id="timezone" name="timezone" required maxlength="100" value="{esc(config.get("timezone", "UTC"))}">'
-                          f'<label class="check"><input type="checkbox" name="notify_success"{checked(config.get("notify_success", config.get("unraid", {}).get("notify_success", bool(config.get("unraid", {}).get("enabled")))))}>Notify after successful backups</label>'
                           '<p><small>The scheduler checks every 30 seconds. Earlier backups do not skip a later scheduled time. A run started at or after it counts, including a failed or stopped run. A missed time catches up on the same selected day; missed earlier days are not replayed.</small></p>')
                 content = '<section class="card"><h2>Schedule</h2>' + self.form('/settings/save', fields, 'Save settings', 'primary', busy) + '</section>'
                 unraid = config.get('unraid', {}).get('enabled')
                 delivery = 'Unraid host notifications' if unraid else ('App SMTP' if config.get('email', {}).get('enabled') else 'Not configured')
                 content += f'<section class="card"><h2>Notifications</h2><p>Delivery: <strong>{delivery}</strong></p><p class="muted">A successful dispatch does not confirm email receipt. Check that the test arrives.</p>'
-                content += self.form('/settings/test-notification', '', 'Send test notification', disabled=not (unraid or config.get('email', {}).get('enabled'))) + '</section>'
+                notification_choices = ''.join(f'<option value="{value}"{" selected" if reporting.mode(config) == value else ""}>{label}</option>' for value, label in reporting.MODES.items())
+                summary_days = ''.join(f'<option value="{day}"{" selected" if config.get("summary_weekday", 0) == day else ""}>{name}</option>' for day, name in enumerate(WEEKDAYS))
+                fields = (f'<label for="notification-mode">Successful backups</label><select id="notification-mode" name="notification_mode">{notification_choices}</select>'
+                          '<p><small>Backup failures, interruptions and stopped runs still notify immediately. Weekly summaries cover the preceding week; monthly summaries are sent on the first of the month. Both use the backup time zone. The first summary covers time since enabling it.</small></p>'
+                          f'<div id="summary-weekday"><label for="summary-day">Summary weekday</label><select id="summary-day" name="summary_weekday">{summary_days}</select></div>'
+                          f'<div id="summary-time"><label for="summary-at">Summary time</label><input id="summary-at" type="time" name="summary_at" required value="{esc(config.get("summary_at", "09:00"))}"></div>'
+                          f'<label>No-new-media warning after days<input type="number" name="no_new_media_days" required min="0" max="3650" value="{config.get("no_new_media_days", 0)}"></label>'
+                          '<p><small>0 turns this warning off. For example, 30 warns once after 30 days without newly backed-up originals. Each account can override this setting. Quiet libraries may be normal; this warning does not fail a verified backup. New-file counts start with this reporting update.</small></p>')
+                if unraid and config['unraid'].get('bridge_version', 1) < 2:
+                    content += '<p class="notice">Summaries and no-new-media warnings require the updated Unraid notification helper. Follow the <a href="https://github.com/cozened/immich-local-backup/blob/main/docs/UNRAID.md#notification-helper-upgrade-for-beta4">notification helper upgrade instructions</a>.</p>'
+                content += self.form('/settings/notifications', fields, 'Save notifications', 'primary', busy)
+                next_report = reporting.next_summary(config, dt.datetime.now(dt.timezone.utc))
+                if next_report:
+                    content += '<p>Next summary: ' + esc(time_text(next_report, zone)) + '. Delivery waits while a backup is active.</p>'
+                report_delivery = reporting.read_state(config_dir).get('last_delivery')
+                if report_delivery:
+                    if unraid and report_delivery.get('event_id'):
+                        from .unraid import acknowledged
+                        if acknowledged(config_dir, report_delivery['event_id']):
+                            report_delivery['result'] = 'handed to Unraid (email receipt not confirmed)'
+                    content += '<p><small>Last summary or activity dispatch: ' + esc(report_delivery['result']) + ' · ' + esc(time_text(report_delivery['at'], zone)) + '</small></p>'
+                content += '<p><small>Reporting requires the app to be running. Use an external monitor to detect an offline server.</small></p>'
+                content += self.form('/settings/test-notification' , '', 'Send test notification', disabled=not (unraid or config.get('email', {}).get('enabled'))) + '</section>'
                 content += '<section class="card"><h2>Storage</h2><p>Your archive uses the folder mounted as /backups. Change host storage through your Docker or Unraid settings, preserving the marker and archive metadata.</p></section>'
             refresh_seconds = 5 if busy else (30 if config.get('schedule_enabled', True) and any(a.get('enabled', True) for a in config['accounts']) else None)
             refresh = f'<meta http-equiv="refresh" content="{refresh_seconds};url=/">' if route == '/' and refresh_seconds else ''
@@ -455,6 +484,19 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                         raise ValueError()
                     accounts.enable(config_dir, name, data['enabled'] == 'true')
                     code = 'enabled'
+                elif route == '/accounts/activity':
+                    with lock(config_dir):
+                        config = load_config(config_dir)
+                        account = next((a for a in config['accounts'] if a['name'] == name), None)
+                        if account is None:
+                            raise BackupError('Account not found')
+                        if data.get('days', '') == '':
+                            account.pop('no_new_media_days', None)
+                        else:
+                            account['no_new_media_days'] = int(data['days'])
+                        reporting.validate(config)
+                        atomic_json(config_dir / 'settings.json', config)
+                    code = 'saved'
                 elif route == '/accounts/remove':
                     if data.get('confirm') != 'remove':
                         raise BackupError('Confirm account removal; archived files will be kept')
@@ -481,8 +523,17 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                         config.update(daily_at=daily, timezone=timezone, schedule_enabled='schedule_enabled' in data,
                                       schedule_frequency=frequency, schedule_days=days)
                         validate_schedule(config)
-                        config['notify_success'] = 'notify_success' in data
-                        config.setdefault('unraid', {})['notify_success'] = config['notify_success']
+                        atomic_json(config_dir / 'settings.json', config)
+                    code = 'saved'
+                elif route == '/settings/notifications':
+                    with lock(config_dir):
+                        config = load_config(config_dir)
+                        old_preferences = (reporting.mode(config), config.get('summary_at', '09:00'), config.get('summary_weekday', 0))
+                        config.update(notification_mode=data.get('notification_mode'), summary_at=data.get('summary_at', '09:00'),
+                                      summary_weekday=int(data.get('summary_weekday', '0')), no_new_media_days=int(data.get('no_new_media_days', '0')))
+                        reporting.validate(config)
+                        if old_preferences != (reporting.mode(config), config['summary_at'], config['summary_weekday']):
+                            config['notification_started_at'] = dt.datetime.now(dt.timezone.utc).isoformat()
                         atomic_json(config_dir / 'settings.json', config)
                     code = 'saved'
                 elif route == '/settings/test-notification':

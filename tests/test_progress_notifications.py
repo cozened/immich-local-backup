@@ -115,6 +115,21 @@ class ProgressNotificationTests(unittest.TestCase):
             self.assertFalse(run(directory, 'unused'))
         self.assertEqual([e['kind'] for _, e in pending(directory)], ['failed'])
 
+    def test_digest_and_issues_only_modes_suppress_success_but_keep_failures_immediate(self):
+        directory, config = self.config()
+        config['unraid']['bridge_version'] = 2
+        for mode in ('issues_only', 'weekly', 'monthly'):
+            config['notification_mode'] = mode
+            atomic_json(directory / 'settings.json', config)
+            with patch('ilb.runner.archive_account', return_value={'account': 'john', 'status': 'verified', 'added_files': 0}), contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(run(directory, 'unused'))
+            self.assertEqual(list(pending(directory)), [])
+            with patch('ilb.runner.archive_account', side_effect=BackupError('Failure')), contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(run(directory, 'unused'))
+            events = list(pending(directory))
+            self.assertEqual([e['kind'] for _, e in events], ['failed'])
+            acknowledge(directory, events[0][0])
+
     def test_add_account_preserves_old_key_and_archive_settings(self):
         directory, config = self.config()
         with patch('builtins.input', side_effect=['John Doe', '']), patch('getpass.getpass', return_value='new-key'), contextlib.redirect_stdout(io.StringIO()):

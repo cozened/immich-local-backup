@@ -13,7 +13,7 @@ A Docker-first application for verified original photos and videos from remote I
 - Remote-deleted files remain local. Metadata generations remain in manifests without automatic pruning.
 - Missing destination detection, free-space reserve, identity checks, locking and timeout/cancellation.
 - Interrupted-write orphan preservation and recovery of missing sidecars from verified history.
-- SMTP failure alerts or an optional Unraid host bridge using existing email/agent settings. Disabled until configured.
+- Immediate issue alerts with optional weekly/monthly per-account summaries and configurable no-new-media warnings. SMTP or an optional Unraid host bridge; delivery disabled until configured.
 - Secret-free progress stages/counters in terminal, status command and dashboard; local account-addition command remains available.
 - Non-root application, read-only container root and no Docker socket. Native first-use setup has a limited root bootstrap for empty mount folders, then drops privileges.
 
@@ -86,7 +86,7 @@ Write the SMTP password locally to the named file, mode 600, owned by the contai
 docker compose run --rm backup test-email
 ```
 
-With app SMTP, failures/interruptions trigger an alert with three delivery attempts. Notification failure remains visible separately. There is no weekly digest yet. A stopped host cannot email: use an independent monitor for host-down alerts. `/healthz` checks service liveness, not backup freshness.
+With app SMTP, failures/interruptions trigger an alert with three delivery attempts. Notification failure remains visible separately. Choose Issues only, Every successful backup, Weekly summary or Monthly summary in Settings. Summaries include verified/failed run counts and new originals/bytes per account. Monthly summaries go out on the first; weekly summaries use the selected weekday, both at the selected time in your backup time zone. They cover completed calendar periods (the first begins when enabled), wait for an active backup to finish, and catch up only the latest missed period. No-new-media warnings are optional, global or per account, with one warning per quiet spell after the configured number of days. Quiet libraries do not fail verification. New-original counts start with this update; legacy checks are marked unavailable. The Unraid bridge needs a one-time update for these detailed reports: see [notification upgrades](docs/UNRAID.md#notification-helper-upgrade-for-beta4). A stopped host cannot email: use an independent monitor for host-down alerts. `/healthz` checks service liveness, not backup freshness.
 
 ## Manual operation and recovery
 

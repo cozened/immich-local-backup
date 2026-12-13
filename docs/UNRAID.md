@@ -38,3 +38,22 @@ Configure SMTP in the application, or use the optional Unraid host bridge descri
 The `:beta` tag receives subsequent tested beta releases. Apply updates when no backup is active. The app has no Docker socket and does not update itself. For fixed-version deployment, use a versioned tag such as `:0.1.0-beta.3` instead. Preserve both configuration and archives before upgrades. Use the WebUI on a trusted LAN or through an HTTPS reverse proxy.
 
 See [native runtime and release details](RELEASING.md), [dashboard instructions](GUI.md), and [validation results](VALIDATION.md).
+
+## Notification helper upgrade for beta4
+
+Update the container through Unraid first, while no backup is active. The beta.4 helper supports weekly/monthly summaries and no-new-media warnings. Updating the container alone leaves the old host helper in place. Existing success/failure notifications keep working; the GUI prevents enabling detailed reports until this helper is upgraded.
+
+Run these commands on Unraid as root. They stage the new helper in a temporary folder, preserve the existing private path settings, and reinstall the five-minute cron bridge. No photos, keys or archive paths are changed. The saved helper targets the normal `immich-local-backup` container name.
+
+```bash
+ilb_notify_stage=$(mktemp -d /tmp/ilb-notify.XXXXXX) &&
+curl --fail --location --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/cozened/immich-local-backup/v0.1.0-beta.4/packaging/unraid-test.sh \
+  -o "$ilb_notify_stage/unraid-test.sh" &&
+install -m 600 /boot/config/plugins/immich-local-backup/.unraid-test.paths "$ilb_notify_stage/.unraid-test.paths" &&
+bash "$ilb_notify_stage/unraid-test.sh" enable-notifications
+```
+
+Then open Settings, select your notification frequency, summary time/day and optional inactivity threshold, and save. **Monthly summary** plus a **30-day** no-new-media warning is a quiet starting point for active family libraries. Use **Issues only** for no success reports. Keep Unraid's normal/warning/alert delivery categories enabled for the messages you want. You can send a test from Settings and allow five minutes for forwarding; it does not force a calendar summary or prove email receipt. Report counts begin with beta.4; older history is not retroactively counted.
+
+For a new installation without saved bridge paths, follow [the helper setup](UNRAID-TEST.md) to select the existing config/archive folders, then use this updated helper. Do not reinitialize an existing archive. The bridge receives only validated, bounded text as quoted data; it never evaluates report contents or receives API keys.

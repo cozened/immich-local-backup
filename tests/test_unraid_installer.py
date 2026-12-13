@@ -3,6 +3,7 @@
 
 These tests never receive a Docker socket and never run on Unraid's /boot.
 """
+import base64
 import hashlib
 import json
 import os
@@ -30,9 +31,11 @@ if args[0]=='create': print('fake-container-id'); sys.exit(0)
 if args[0] in ('start','stop'): sys.exit(0)
 if args[:2]==['image','inspect']: sys.exit(0)
 if args[0]=='exec':
+ if 'unraid-message' in args: print(os.environ.get('FAKE_MESSAGE',''));sys.exit(0)
  if args[-1]=='unraid-events': print(os.environ.get('FAKE_EVENTS',''))
  sys.exit(0)
 if args[0]=='run':
+ if 'unraid-message' in args: print(os.environ.get('FAKE_MESSAGE',''));sys.exit(0)
  if args[-1]=='unraid-events': print(os.environ.get('FAKE_EVENTS',''));sys.exit(0)
  if 'unraid-ack' in args: sys.exit(0)
  mounts={}
@@ -250,11 +253,35 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('registered in /etc/cron.d/root', result.stdout)
         self.assertFalse((bridge / 'image.tar').exists())
         commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
-        self.assertTrue(any(c[-1] == 'enable-unraid' for c in commands))
+        self.assertTrue(any(c[-1] == 'enable-unraid-v2' for c in commands))
         # A repeat install updates the same entry rather than duplicating it.
         result = self.command('enable-notifications')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.generated_cron.read_text().count('immich-local-backup/unraid-test.sh'), 1)
+
+    def test_detailed_summary_is_forwarded_as_quoted_bounded_data(self):
+        self.ready()
+        self.env['FAKE_EVENTS'] = 'd' * 32 + ' summary'
+        text = 'Monthly summary.\nJohn Doe: 42 new originals; 0 failed.'
+        self.env['FAKE_MESSAGE'] = base64.b64encode(text.encode()).decode()
+        result = self.command('notifications')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        args = json.loads((self.root / 'notify.log').read_text().strip())
+        self.assertEqual(args[args.index('-d')+1], text)
+        self.assertEqual(args[args.index('-i')+1], 'normal')
+        commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
+        self.assertTrue(any('unraid-ack' in c for c in commands))
+
+    def test_malformed_detailed_report_remains_queued(self):
+        self.ready()
+        self.env['FAKE_EVENTS'] = 'd' * 32 + ' activity'
+        for raw in [b'unsafe\x1b[31m', b'unsafe\x00text', b'x'*6100]:
+            self.env['FAKE_MESSAGE'] = base64.b64encode(raw).decode()
+            result = self.command('notifications')
+            self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'notify.log').exists())
+        commands = [json.loads(s) for s in (self.root / 'docker.log').read_text().splitlines()]
+        self.assertFalse(any('unraid-ack' in c for c in commands))
 
     def test_bridge_registration_fails_when_unraid_does_not_load_the_job(self):
         self.ready()

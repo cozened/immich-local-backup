@@ -21,7 +21,7 @@ from ilb.api import Client
 from ilb.control import CURRENT, Controller, BackupStopped, job_state, request as request_control
 from ilb.runner import archive_account, database, load_config, lock, run, run_engine, serve_schedule
 from ilb.storage import BackupError, atomic_json, hashes, private_text
-from ilb.unraid import pending
+from ilb.unraid import pending, queue, acknowledge
 from ilb.web import make_server
 from tests.test_mvp import FakeImmich, uid
 from tests.http_session import login_cookie
@@ -275,9 +275,56 @@ class GuiControlTests(unittest.TestCase):
         self.assertTrue(saved['schedule_enabled'])
         self.assertIn('content="30;url=/"', self.http('/')[1])
         self.assertNotIn('http-equiv="refresh"', self.http('/settings')[1])
-        self.assertFalse(saved['unraid']['notify_success'])
+        self.assertNotIn('notify_success', saved['unraid'])  # Backup schedule preserves notification preferences.
         self.assertEqual(self.post('/settings/test-notification')[0], 303)
         self.assertEqual(list(pending(self.cfg))[0][1]['kind'], 'test')
+
+    def test_notification_preferences_and_account_overrides_authenticated_and_locked(self):
+        self.web()
+        fields = dict(notification_mode='monthly', summary_at='09:15', summary_weekday='2', no_new_media_days='30')
+        original = (self.cfg / 'settings.json').read_bytes()
+        # Old host helpers cannot consume detailed events yet.
+        self.assertEqual(self.post('/settings/notifications', **fields)[0], 409)
+        self.assertEqual((self.cfg / 'settings.json').read_bytes(), original)
+        self.config['unraid']['bridge_version'] = 2
+        self.save()
+        self.assertEqual(self.post('/settings/notifications', **fields)[0], 303)
+        saved = load_config(self.cfg)
+        self.assertEqual(saved['notification_mode'], 'monthly')
+        self.assertEqual(saved['no_new_media_days'], 30)
+        self.assertIn('notification_started_at', saved)
+        self.assertEqual(self.post('/settings/save', daily_at='04:30', timezone='UTC')[0], 303)
+        self.assertEqual(load_config(self.cfg)['notification_mode'], 'monthly')
+        with lock(self.cfg):
+            self.assertEqual(self.post('/settings/notifications', **fields)[0], 409)
+            self.assertEqual(self.post('/accounts/activity', name='john', days='7')[0], 409)
+        self.assertEqual(self.post('/accounts/activity', name='john', days='7')[0], 303)
+        self.assertEqual(load_config(self.cfg)['accounts'][0]['no_new_media_days'], 7)
+        self.assertEqual(self.post('/accounts/activity', name='john', days='')[0], 303)
+        self.assertNotIn('no_new_media_days', load_config(self.cfg)['accounts'][0])
+        self.assertEqual(self.post('/accounts/activity', name='john', days='-1')[0], 409)
+        fields['summary_at'] = '24:00'
+        self.assertEqual(self.post('/settings/notifications', **fields)[0], 409)
+        page = self.http('/settings')[1]
+        self.assertIn('Monthly summary', page)
+        self.assertIn('Issues only', page)
+        self.assertNotIn('key-john', page)
+        self.assertEqual(self.http('/settings/notifications', fields, auth=False)[0], 303)
+        self.assertEqual(self.http('/settings/notifications', fields)[0], 403)
+
+    def test_summary_dispatch_status_changes_after_unraid_acknowledgement(self):
+        self.config['unraid']['bridge_version'] = 2
+        self.save()
+        self.web()
+        ident = 'a' * 32
+        result = queue(self.cfg, 'activity', details={'name': 'john', 'days': 30}, event_id=ident)
+        atomic_json(self.cfg / 'notification-state.json', {'accounts': {}, 'sent': {}, 'attempts': {},
+                    'last_delivery': {'kind': 'activity', 'event_id': ident, 'at': '2026-12-13T10:00:00+00:00', 'result': result}})
+        self.assertIn('queued for Unraid', self.http('/settings')[1])
+        acknowledge(self.cfg, ident)
+        page = self.http('/settings')[1]
+        self.assertIn('handed to Unraid (email receipt not confirmed)', page)
+        self.assertNotIn('Last summary or activity dispatch: queued', page)
 
     def test_test_connection_is_read_only_and_reports_scope_limit(self):
         with FakeImmich() as source:

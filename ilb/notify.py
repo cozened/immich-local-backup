@@ -6,11 +6,11 @@ from email.message import EmailMessage
 from .storage import BackupError, private_text, safe_path
 
 
-def send(config, config_dir, subject, body, *, kind="failed", run_id=None):
+def send(config, config_dir, subject, body, *, kind="failed", run_id=None, details=None, event_id=None):
     if config.get("unraid", {}).get("enabled"):
         from .unraid import queue
         try:
-            return queue(config_dir, kind, run_id)
+            return queue(config_dir, kind, run_id, details=details, event_id=event_id)
         except Exception:
             return "Unraid notification queue failed; check config storage"
     settings = config.get("email")
