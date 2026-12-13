@@ -11,6 +11,10 @@ from zoneinfo import ZoneInfo
 from .labels import valid_label
 from .storage import BackupError, atomic_json, safe_path
 
+# Applied only when creating settings; never merge into an existing installation.
+INITIAL_SETTINGS = {'notification_mode': 'monthly', 'no_new_media_days': 30,
+                    'summary_at': '09:00', 'summary_weekday': 0}
+
 MODES = {'every_success': 'Every successful backup', 'issues_only': 'Issues only',
          'weekly': 'Weekly summary', 'monthly': 'Monthly summary'}
 

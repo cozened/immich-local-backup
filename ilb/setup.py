@@ -13,6 +13,7 @@ from .accounts import key_value, write_key
 from .api import Client
 from .labels import validate_label
 from .runner import lock
+from .reporting import INITIAL_SETTINGS
 from .storage import BackupError, atomic_json, private_text, safe_path
 
 
@@ -147,7 +148,7 @@ def initialize(directory, archive_root, name, url, key):
         target = safe_path(directory, relative)
         write_key(target, key)
         config = {
-            'format': 1, 'accounts': [{'name': name, 'url': url, 'key_file': relative, 'enabled': True}],
+            **INITIAL_SETTINGS, 'format': 1, 'accounts': [{'name': name, 'url': url, 'key_file': relative, 'enabled': True}],
             'backup_root': str(archive), 'destination_id': pending['destination_id'],
             'schedule_enabled': False, 'daily_at': '03:00', 'timezone': 'Atlantic/Reykjavik',
             'minimum_free_bytes': 2 * 1024**3, 'job_timeout_hours': 48, 'email': {'enabled': False}}

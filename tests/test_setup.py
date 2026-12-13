@@ -83,19 +83,52 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(dashboard_credentials(fresh), expected)
                 self.assertEqual((fresh / 'dashboard-auth.json').stat().st_mode & 0o777, 0o600)
                 self.assertFalse((fresh / 'dashboard-token').exists())
-                self.assertEqual(json.loads((fresh / 'settings.json').read_text())['accounts'][0]['name'], 'John Doe')
+                settings = json.loads((fresh / 'settings.json').read_text())
+                self.assertEqual(settings['accounts'][0]['name'], 'John Doe')
+                self.assertEqual(settings['notification_mode'], 'monthly')
+                self.assertEqual(settings['no_new_media_days'], 30)
+                self.assertEqual(settings['summary_at'], '09:00')
+                self.assertFalse(settings['email']['enabled'])
                 self.assertIn(f'Dashboard username: {expected[0]}.', output.call_args_list[0].args[0])
 
     def test_first_setup_saves_private_key_and_defaults_schedule_off(self):
         initialize(self.config, self.archive, 'primary', 'https://example.invalid', 'private-api-key')
         saved = json.loads((self.config / 'settings.json').read_text())
         self.assertFalse(saved['schedule_enabled'])
+        self.assertEqual(saved['notification_mode'], 'monthly')
+        self.assertEqual(saved['no_new_media_days'], 30)
+        self.assertEqual(saved['summary_at'], '09:00')
+        self.assertFalse(saved['email']['enabled'])
         self.assertEqual(saved['accounts'][0]['name'], 'primary')
         self.assertEqual(private_text(self.config / saved['accounts'][0]['key_file']), 'private-api-key')
         self.assertEqual((self.archive / '.immich-local-backup').read_text().strip(), saved['destination_id'])
         with self.assertRaisesRegex(BackupError, 'already complete'):
             initialize(self.config, self.archive, 'other', 'https://example.invalid', 'other-api-key')
         self.assertEqual(private_text(self.config / 'dashboard-token'), self.token)
+
+    def test_new_notification_defaults_require_current_bridge_and_preserve_saved_preferences(self):
+        from ilb.__main__ import main
+        initialize(self.config, self.archive, 'primary', 'https://example.invalid', 'private-key')
+        settings = self.config / 'settings.json'
+        original = settings.read_bytes()
+        with patch('sys.argv', ['ilb', '--config', str(self.config), 'enable-unraid']), patch('signal.signal'), patch('builtins.print') as output:
+            self.assertEqual(main(), 1)
+        self.assertIn('Update the Unraid notification helper', output.call_args.args[0])
+        self.assertEqual(settings.read_bytes(), original)
+        with patch('sys.argv', ['ilb', '--config', str(self.config), 'enable-unraid-v2']), patch('signal.signal'), patch('builtins.print'):
+            self.assertEqual(main(), 0)
+        saved = json.loads(settings.read_text())
+        self.assertEqual(saved['unraid']['bridge_version'], 2)
+        self.assertEqual(saved['notification_mode'], 'monthly')
+        self.assertEqual(saved['no_new_media_days'], 30)
+        # Legacy configurations retain their explicit successful-run preference.
+        saved.pop('notification_mode')
+        saved.pop('no_new_media_days')
+        saved['notify_success'] = False
+        atomic_json(settings, saved)
+        with patch('sys.argv', ['ilb', '--config', str(self.config), 'enable-unraid-v2']), patch('signal.signal'), patch('builtins.print'):
+            self.assertEqual(main(), 0)
+        self.assertEqual(json.loads(settings.read_text()), saved)
 
     def test_custom_admin_first_start_and_blank_restart_preserve_credentials(self):
         fresh = self.root / 'fresh'

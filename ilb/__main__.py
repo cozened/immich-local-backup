@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 from .notify import send
+from . import reporting
 from .labels import label_exists, validate_label
 from .runner import database, load_config, lock, run, serve_schedule
 from .storage import BackupError, atomic_json, private_text, safe_path
@@ -55,7 +56,7 @@ def initialize(directory, backup_root):
     destination_id = str(uuid.uuid4())
     secret_file(backup_root / ".immich-local-backup", destination_id)
     atomic_json(directory / "settings.json", {
-        "format": 1, "accounts": accounts, "backup_root": str(backup_root),
+        **reporting.INITIAL_SETTINGS, "format": 1, "accounts": accounts, "backup_root": str(backup_root),
         "destination_id": destination_id, "daily_at": "03:00", "timezone": "Atlantic/Reykjavik",
         "minimum_free_bytes": 2 * 1024**3, "job_timeout_hours": 48, "email": {"enabled": False}})
     print(f"Initialized. Dashboard username: {username}. Use the password command to display the saved login locally.")
@@ -132,6 +133,7 @@ def main():
             with lock(args.config):
                 config = load_config(args.config)
                 config.setdefault("unraid", {}).update(enabled=True, bridge_version=2 if args.command == "enable-unraid-v2" else 1)
+                reporting.validate(config)
                 atomic_json(Path(args.config) / "settings.json", config)
             print("Unraid notifications enabled. Install/schedule the host bridge and test delivery.")
         elif args.command == "unraid-events":
