@@ -33,13 +33,15 @@ The user confirmed that switching the existing Unraid pilot to the registry imag
 
 ## Notifications and updates
 
-Configure SMTP in the application, or use the optional Unraid host bridge described in [the pilot instructions](UNRAID-TEST.md). The container alone cannot invoke Unraid's host notifier. Native notification forwarding has been tested on the pilot; reboot persistence still needs confirmation.
+From beta.6, configure Resend or SMTP in **Settings → Email delivery**, send its setup test, confirm receipt and activate. Delivery and retries run inside the container; new users need no host helper or cron entries. For older installations, use the [email migration and guarded cleanup instructions](EMAIL.md#remove-an-existing-unraid-host-helper) to retire the old Unraid bridge after direct email works.
 
 The `:beta` tag receives subsequent tested beta releases. Apply updates when no backup is active. The app has no Docker socket and does not update itself. For fixed-version deployment, use a versioned tag such as `:0.1.0-beta.3` instead. Preserve both configuration and archives before upgrades. Use the WebUI on a trusted LAN or through an HTTPS reverse proxy.
 
 See [native runtime and release details](RELEASING.md), [dashboard instructions](GUI.md), and [validation results](VALIDATION.md).
 
 ## Notification helper upgrade for beta4
+
+Historical compatibility instructions for beta.4/5. From beta.6, prefer [direct email and host cleanup](EMAIL.md). New installations do not need this helper.
 
 Update the container through Unraid first, while no backup is active. The beta.4 helper supports weekly/monthly summaries and no-new-media warnings. Updating the container alone leaves the old host helper in place. Existing success/failure notifications keep working; the GUI prevents enabling detailed reports until this helper is upgraded.
 

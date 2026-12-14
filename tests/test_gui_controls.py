@@ -326,6 +326,65 @@ class GuiControlTests(unittest.TestCase):
         self.assertIn('handed to Unraid (email receipt not confirmed)', page)
         self.assertNotIn('Last summary or activity dispatch: queued', page)
 
+    def test_resend_setup_migration_is_private_and_requires_received_test(self):
+        from tests.test_email_delivery import FakeEmail
+        from ilb.email_settings import migration_ready
+        self.web()
+        fields = {'provider': 'resend', 'from': 'backup@example.com', 'to': 'owner@example.com', 'secret': 'synthetic-resend-secret'}
+        self.assertEqual(self.http('/settings/email-save', fields, auth=False)[0], 303)
+        self.assertEqual(self.http('/settings/email-save', fields)[0], 403)
+        with lock(self.cfg):
+            self.assertEqual(self.post('/settings/email-save', **fields)[0], 409)
+        self.assertEqual(self.post('/settings/email-save', **fields)[0], 303)
+        saved = load_config(self.cfg)
+        self.assertTrue(saved['unraid']['enabled'])
+        self.assertEqual((self.cfg / saved['email_pending']['password_file']).stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(fields['secret'], self.http('/settings')[1])
+        self.assertEqual(self.post('/settings/email-activate', confirm='received')[0], 409)
+        with FakeEmail(403) as source, patch('ilb.notify.RESEND_URL', source.url):
+            code, page, _ = self.post('/settings/email-test')
+            self.assertEqual(code, 409)
+            self.assertNotIn(fields['secret'], page)
+            self.assertTrue(load_config(self.cfg)['unraid']['enabled'])
+            source.code = 200
+            self.assertEqual(self.post('/settings/email-test')[0], 303)
+        self.assertEqual(self.post('/settings/email-activate')[0], 409)
+        self.assertEqual(self.post('/settings/email-activate', confirm='received')[0], 303)
+        self.assertFalse(load_config(self.cfg)['unraid']['enabled'])
+        self.assertTrue(migration_ready(self.cfg))
+        self.assertIn('RESEND · inside container', self.http('/settings')[1])
+        self.assertEqual(self.post('/settings/notifications', notification_mode='monthly', summary_at='09:00', summary_weekday='0', no_new_media_days='30')[0], 303)
+        self.assertEqual(self.post('/settings/test-notification')[0], 303)
+        self.assertFalse(migration_ready(self.cfg))
+        from ilb.email_queue import drain
+        with patch('ilb.notify.transport', return_value='sent'):
+            drain(self.cfg)
+        self.assertTrue(migration_ready(self.cfg))
+
+    def test_smtp_setup_form_preserves_credentials_and_reports_delivery_failure(self):
+        from ilb.email_queue import drain
+        self.web()
+        fields = {'provider': 'smtp', 'from': 'backup@example.com', 'to': 'owner@example.com',
+                  'host': 'smtp.example.com', 'port': '587', 'security': 'starttls', 'username': 'backup', 'secret': 'smtp-private-password'}
+        self.assertEqual(self.post('/settings/email-save', **dict(fields, host='https://smtp.invalid'))[0], 409)
+        self.assertNotIn('email_pending', load_config(self.cfg))
+        self.assertEqual(self.post('/settings/email-save', **fields)[0], 303)
+        with patch('ilb.notify.smtplib.SMTP') as smtp:
+            smtp.return_value.__enter__.return_value.send_message.return_value = {}
+            self.assertEqual(self.post('/settings/email-test')[0], 303)
+        self.assertEqual(self.post('/settings/email-activate', confirm='received')[0], 303)
+        self.assertEqual(self.post('/settings/test-notification')[0], 303)
+        with patch('ilb.notify.transport', return_value='Email delivery failed; check SMTP configuration/connectivity'):
+            drain(self.cfg)
+        page = self.http('/settings')[1]
+        self.assertIn('Email delivery failed', page)
+        self.assertNotIn(fields['secret'], page)
+        self.assertEqual(self.post('/settings/email-save', **dict(fields, secret=''))[0], 303)
+        self.assertNotIn(fields['secret'], self.http('/settings')[1])
+        self.assertEqual(self.post('/settings/email-disable')[0], 409)
+        self.assertEqual(self.post('/settings/email-disable', confirm='disable')[0], 303)
+        self.assertFalse(load_config(self.cfg)['email']['enabled'])
+
     def test_test_connection_is_read_only_and_reports_scope_limit(self):
         with FakeImmich() as source:
             self.config['accounts'][0]['url'] = source.url

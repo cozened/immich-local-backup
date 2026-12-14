@@ -102,7 +102,7 @@ def main():
     parser = argparse.ArgumentParser(description="Verified local archives of remote Immich originals")
     parser.add_argument("--config", default=os.environ.get("ILB_CONFIG", "/config"))
     parser.add_argument("--engine", default=os.environ.get("ILB_ENGINE", "/usr/local/bin/immich-archiver"))
-    parser.add_argument("command", choices=["init", "run", "serve", "status", "password", "test-email", "add-account", "enable-unraid", "enable-unraid-v2", "unraid-events", "unraid-ack", "unraid-message"])
+    parser.add_argument("command", choices=["init", "run", "serve", "status", "password", "test-email", "add-account", "enable-unraid", "enable-unraid-v2", "unraid-events", "unraid-ack", "unraid-message", "notification-migration-status"])
     parser.add_argument("--backup-root", default=os.environ.get("ILB_BACKUP_ROOT", "/backups"))
     parser.add_argument("notification_id", nargs="?")
     args = parser.parse_args()
@@ -136,9 +136,14 @@ def main():
                 reporting.validate(config)
                 atomic_json(Path(args.config) / "settings.json", config)
             print("Unraid notifications enabled. Install/schedule the host bridge and test delivery.")
+        elif args.command == "notification-migration-status":
+            from .email_settings import migration_ready
+            ready = migration_ready(args.config)
+            print('ready' if ready else 'blocked: configure, test and activate container email; wait for pending notifications to drain')
+            return 0 if ready else 1
         elif args.command == "unraid-events":
             from .unraid import pending
-            for ident, event in pending(args.config):
+            for ident, event in pending(args.config) if load_config(args.config).get("unraid", {}).get("enabled") else []:
                 print(ident + " " + event["kind"])
         elif args.command == "unraid-message":
             from .unraid import encoded_message
@@ -151,11 +156,17 @@ def main():
                     db.execute("UPDATE runs SET notification=? WHERE id=?", ("handed to Unraid (email receipt not confirmed)", run_id))
                     db.commit()
         elif args.command == "run":
-            return 0 if run(args.config, args.engine) else 1
+            success = run(args.config, args.engine)
+            from .email_queue import drain
+            try:
+                drain(args.config)
+            except Exception:
+                print('Email worker failed; the backup result is unchanged. Check email settings and configuration storage.', file=sys.stderr)
+            return 0 if success else 1
         elif args.command == "test-email":
             result = send(load_config(args.config), args.config, "test notification", "This is a test; no backup was performed.", kind="test")
             print(result)
-            return 0 if result == "sent" or result.startswith("queued for Unraid") else 1
+            return 0 if result == "sent" or result.startswith(("queued for Unraid", "queued for email")) else 1
         elif args.command == "status":
             progress = Path(args.config) / "progress.json"
             if progress.exists():
@@ -178,6 +189,9 @@ def main():
             server = make_server(args.config, token, ("0.0.0.0", 8080), args.engine, backup_root=args.backup_root, username=username, secure_cookies=cookie_secure == 'true')
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
+            from .email_queue import serve as serve_email
+            email_thread = threading.Thread(target=serve_email, args=(args.config, stop), daemon=True)
+            email_thread.start()
             print("Dashboard listening on port 8080; scheduling follows saved settings", flush=True)
             try:
                 serve_schedule(args.config, args.engine, stop)
@@ -186,6 +200,7 @@ def main():
                 server.shutdown()
                 server.stop_backup()
                 server.server_close()
+                email_thread.join(timeout=2)
     except KeyboardInterrupt:
         print("Stopped; interrupted backups will be visible in history.", flush=True)
         return 130

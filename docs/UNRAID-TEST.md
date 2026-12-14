@@ -127,6 +127,8 @@ Run for another account when its key is available, entering the key privately, o
 
 ### Disable the host bridge
 
+For beta.6 and later, configure and test direct Resend/SMTP delivery in the dashboard, activate it, then use the [guarded cleanup script](EMAIL.md#remove-an-existing-unraid-host-helper). The manual instructions below describe older pilots.
+
 Remove only `/boot/config/plugins/dynamix/immich-local-backup.cron` (and the legacy `/boot/config/plugins/immich-local-backup/notifications.cron`, if present), then run `/usr/local/sbin/update_cron`. Set `unraid.enabled` to `false` in the private `settings.json`. If you want the app's own SMTP instead, configure and test it separately. Never remove your configuration or archive folders to disable notifications.
 
 ## Update r2 to r3: web account and job management

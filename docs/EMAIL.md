@@ -1,0 +1,45 @@
+# Container email delivery
+
+From beta.6, notification setup and delivery run inside the same Docker container on Unraid and other hosts. Fresh installations need no host helper, plugin, cron job, extra container or manually edited configuration file. Full weekly/monthly reports are in the email body, including every configured account; they require no dashboard link. Existing verification, scheduling and notification-frequency choices are preserved.
+
+## Configure and activate
+
+In **Settings → Email delivery**, choose:
+
+- **Resend API:** enter your API key, sender address on your verified Resend domain and recipient. Use a sending-only key, restricted to the sending domain if desired. The app calls `https://api.resend.com/emails` directly with TLS verification and refuses redirects. See [Resend setup](https://resend.com/docs/api-reference/emails/send-email) and [sending domains](https://resend.com/docs/dashboard/domains/introduction).
+- **SMTP:** enter server hostname, port, TLS (usually 465) or STARTTLS (usually 587), username/password if required, sender and recipient. Certificates are verified. Use the credentials or app password required by your mail provider. Existing SMTP JSON settings remain compatible; the dashboard migration enables the new persistent queue.
+
+Click **Save**, then **Send email setup test**. Saving/testing a candidate leaves current delivery active. Check the actual recipient inbox, tick **I received the test email**, then **Activate container email**. A provider-accepted test and matching settings are required. Activation disables the legacy Unraid backend, preserves the notification cadence, and migrates queued legacy notifications to the container queue automatically. Previously queued notifications retain their event IDs and are delivered once through the new worker under normal operation. An old helper invocation already in flight during activation can race the switch; delivery cannot guarantee exactly once across crashes or in-flight host sends.
+
+Saved credentials are never displayed. Leave the credential field blank to retain it for that provider. Changing an SMTP server/login requires entering its password again. Credentials are private mode-600 plaintext files under `/config/keys`, not encrypted by this application; keep the configuration volume private and backed up. No credentials or unrestricted provider diagnostics are put into page output or logs.
+
+Choose Issues only, Every successful backup, Weekly summary or Monthly summary separately under Notifications. New installs default to Monthly summary at 09:00 in the backup time zone and a 30-day activity warning. Immediate failed/interrupted/stopped alerts remain enabled once delivery is configured. Quiet-library warnings are independent of verification.
+
+## Delivery and retries
+
+The container queues messages durably before a background worker sends them. It checks every 30 seconds, retries failures with increasing delays up to one hour, and retains unsent messages across container recreation with the same config volume. Failed messages and their fixed diagnostics are visible in Settings; accepted run notifications update history. Changing and activating credentials makes retained messages eligible at the next worker check. The delivery worker has its own lock and does not hold the backup lock. Notifications can be turned off in the dashboard while retaining the queue.
+
+Resend uses a stable idempotency key for each queued event and a fixed payload across retries. Resend retains these keys for [24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys). SMTP Message-IDs and local receipts reduce accidental repeats but are not an exactly-once delivery guarantee. A crash after remote acceptance before local acknowledgement can repeat email, particularly beyond Resend's window. Acceptance by SMTP or Resend is not proof of inbox receipt; the migration's explicit checkbox records your confirmation of the test.
+
+The app and its email provider must be reachable for delivery. An independent monitor is still needed for an offline app or host.
+
+## Remove an existing Unraid host helper
+
+This is a one-time migration for older installations; new users do not install a helper. Update the container first, then configure, test and activate Resend/SMTP as above. Wait for Pending emails to reach zero. The existing helper stops receiving new queue entries once the app switches to direct email. Any old queued events move to the new queue before their old files are removed.
+
+On Unraid, download and preview the cleanup script:
+
+```bash
+curl --fail --location --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/cozened/immich-local-backup/v0.1.0-beta.6/packaging/unraid-cleanup.sh \
+  -o /tmp/immich-local-backup-cleanup.sh &&
+bash /tmp/immich-local-backup-cleanup.sh
+```
+
+After reviewing the preview:
+
+```bash
+bash /tmp/immich-local-backup-cleanup.sh --apply
+```
+
+The script targets the normal `immich-local-backup` container. It checks the app's confirmed test/setup and empty queues, locks against an active legacy forwarder, and refuses unknown helper files, symlinks or modified cron entries. It removes only the known host helper/path file and its current/legacy cron files, refreshes Unraid cron, and preserves other plugin jobs. A cron refresh failure restores the saved cron entries and leaves the helper intact. A private recovery copy in `/tmp` remains until reboot. The script never removes a container, Docker template, application config, account key, archive or backup schedule. If it refuses unfamiliar files, inspect those files rather than removing unrelated server content.

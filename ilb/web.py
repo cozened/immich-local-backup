@@ -11,7 +11,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
-from . import accounts, reporting
+from . import accounts, reporting, email_settings
 from .auth import Sessions
 from .setup import initialize as initialize_web, dashboard_cookie_namespace
 from .control import job_state, request as request_control
@@ -205,7 +205,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
             if route == '/setup':
                 self.respond(303, 'text/plain', b'', {'Location': '/accounts'})
                 return
-            messages = {'saved': 'Settings saved.', 'added': 'Account added. Its key is stored privately.', 'setup': 'Setup complete. Test the connection, then start a supervised backup. Daily scheduling is off until you enable it.',
+            messages = {'email_disabled': 'Email delivery disabled. Queued messages are retained.', 'email_saved': 'Email settings saved for testing. Current delivery remains active.', 'email_test': 'Test email accepted by the provider. Check your inbox, then confirm and activate.', 'email_activated': 'Container email activated. Queued Unraid notifications will migrate automatically; the legacy helper can be removed after the queue drains.', 'saved': 'Settings saved.', 'added': 'Account added. Its key is stored privately.', 'setup': 'Setup complete. Test the connection, then start a supervised backup. Daily scheduling is off until you enable it.',
                         'key': 'API key replaced and account identity checked.', 'enabled': 'Account backup setting updated.',
                         'removed': 'Account removed from future backups. Existing archives and backup history were kept.',
                         'started': 'Backup started. Refresh to follow progress.', 'pause': 'Pause requested. Current I/O may take a moment to finish.',
@@ -244,7 +244,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                        '<p>This version focuses on original photos and videos. It does not back up the Immich database or provide a complete restore of albums, faces, sharing or account settings. Metadata sidecars do not recreate all of that state.</p>'
                        '<p>Verification checks file integrity; also try opening or restoring sample photos and videos. Keep another copy on separate storage.</p></section>'
                        '<section class="card"><h2>Notifications and source code</h2>'
-                       '<p>Results can go through Unraid notifications or configured SMTP. Queued or dispatched notifications do not prove an email arrived. Test receipt; independent monitoring for a missed backup is not built in yet.</p>'
+                       '<p>Results can go directly through Resend or SMTP configured in Settings. Older installations may still use the legacy Unraid notification bridge. Queued or dispatched notifications do not prove an email arrived. Test receipt; independent monitoring for a missed backup is not built in yet.</p>'
                        '<p>The app is licensed under <a href="/license">GNU AGPL-3.0-only</a>. '
                        '<a href="/source.tar.gz">Download the source supplied with this image</a>, including the modified archiver and build inputs. '
                        'Your API keys, settings and backed-up photos are excluded.</p></section>')
@@ -393,7 +393,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                           '<p><small>The scheduler checks every 30 seconds. Earlier backups do not skip a later scheduled time. A run started at or after it counts, including a failed or stopped run. A missed time catches up on the same selected day; missed earlier days are not replayed.</small></p>')
                 content = '<section class="card"><h2>Schedule</h2>' + self.form('/settings/save', fields, 'Save settings', 'primary', busy) + '</section>'
                 unraid = config.get('unraid', {}).get('enabled')
-                delivery = 'Unraid host notifications' if unraid else ('App SMTP' if config.get('email', {}).get('enabled') else 'Not configured')
+                delivery = 'Unraid host notifications' if unraid else (config.get('email', {}).get('provider', 'smtp').upper() + ' · inside container' if config.get('email', {}).get('enabled') else 'Not configured')
                 content += f'<section class="card"><h2>Notifications</h2><p>Delivery: <strong>{delivery}</strong></p><p class="muted">A successful dispatch does not confirm email receipt. Check that the test arrives.</p>'
                 notification_choices = ''.join(f'<option value="{value}"{" selected" if reporting.mode(config) == value else ""}>{label}</option>' for value, label in reporting.MODES.items())
                 summary_days = ''.join(f'<option value="{day}"{" selected" if config.get("summary_weekday", 0) == day else ""}>{name}</option>' for day, name in enumerate(WEEKDAYS))
@@ -404,13 +404,16 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                           f'<label>No-new-media warning after days<input type="number" name="no_new_media_days" required min="0" max="3650" value="{config.get("no_new_media_days", 0)}"></label>'
                           '<p><small>0 turns this warning off. For example, 30 warns once after 30 days without newly backed-up originals. Each account can override this setting. Quiet libraries may be normal; this warning does not fail a verified backup. New-file counts start with this reporting update.</small></p>')
                 if unraid and config['unraid'].get('bridge_version', 1) < 2:
-                    content += '<p class="notice">Summaries and no-new-media warnings require the updated Unraid notification helper. Follow the <a href="https://github.com/cozened/immich-local-backup/blob/main/docs/UNRAID.md#notification-helper-upgrade-for-beta4">notification helper upgrade instructions</a>.</p>'
+                    content += '<p class="notice">This installation uses the legacy Unraid helper. Configure and test Resend or SMTP below, then activate container email to enable summaries without a host helper.</p>'
                 content += self.form('/settings/notifications', fields, 'Save notifications', 'primary', busy)
                 next_report = reporting.next_summary(config, dt.datetime.now(dt.timezone.utc))
                 if next_report:
                     content += '<p>Next summary: ' + esc(time_text(next_report, zone)) + '. Delivery waits while a backup is active.</p>'
                 report_delivery = reporting.read_state(config_dir).get('last_delivery')
                 if report_delivery:
+                    if not unraid and report_delivery.get('event_id'):
+                        from .email_queue import describe as email_description
+                        report_delivery['result'] = email_description(config_dir, report_delivery['event_id']) or report_delivery['result']
                     if unraid and report_delivery.get('event_id'):
                         from .unraid import acknowledged
                         if acknowledged(config_dir, report_delivery['event_id']):
@@ -418,6 +421,43 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                     content += '<p><small>Last summary or activity dispatch: ' + esc(report_delivery['result']) + ' · ' + esc(time_text(report_delivery['at'], zone)) + '</small></p>'
                 content += '<p><small>Reporting requires the app to be running. Use an external monitor to detect an offline server.</small></p>'
                 content += self.form('/settings/test-notification' , '', 'Send test notification', disabled=not (unraid or config.get('email', {}).get('enabled'))) + '</section>'
+                pending_email = config.get('email_pending')
+                email_values = pending_email or config.get('email', {})
+                content += '<section class="card"><h2>Email delivery</h2><p>Resend and SMTP send directly from this container. Save settings, send a test, then confirm receipt to activate. Existing delivery continues until activation.</p>'
+                for provider, heading in (('resend', 'Resend API'), ('smtp', 'SMTP')):
+                    selected = email_values.get('provider', 'smtp') == provider
+                    sender = email_values.get('from', '')
+                    recipient = email_values.get('to', '')
+                    prefix = 'mail-' + provider
+                    fields = (f'<input type="hidden" name="provider" value="{provider}">'
+                              f'<label for="{prefix}-from">From address</label><input id="{prefix}-from" name="from" type="email" required maxlength="254" value="{esc(sender)}">'
+                              f'<label for="{prefix}-to">Recipient address</label><input id="{prefix}-to" name="to" type="email" required maxlength="254" value="{esc(recipient)}">')
+                    if provider == 'smtp':
+                        fields += (f'<label>SMTP server<input name="host" required maxlength="253" value="{esc(email_values.get("host", "") if selected else "")}" placeholder="smtp.example.com"></label>'
+                                   f'<label>Port<input name="port" type="number" min="1" max="65535" required value="{esc(email_values.get("port", 587) if selected else 587)}"></label>'
+                                   '<label for="mail-security">Connection security</label><select id="mail-security" name="security">' + ''.join(f'<option value="{v}"{" selected" if email_values.get("security", "starttls") == v else ""}>{label}</option>' for v, label in (('starttls', 'STARTTLS (usually port 587)'), ('tls', 'TLS (usually port 465)'))) + '</select>'
+                                   f'<label>Username<input name="username" maxlength="254" autocomplete="username" value="{esc(email_values.get("username", "") if selected else "")}"></label>')
+                    fields += f'<label>{"API key" if provider == "resend" else "Password"}<input name="secret" type="password" maxlength="4096" autocomplete="new-password"></label>'
+                    fields += '<p><small>Credentials are saved privately and never displayed. Leave blank to keep a saved credential for this provider. A changed SMTP host/login requires its password again.</small></p>'
+                    if provider == 'resend':
+                        fields += '<p><small>Use a sending-only Resend API key and a From address on your verified domain. Requests go to Resend over HTTPS.</small></p>'
+                    opened = ' open' if (selected and email_values.get('enabled')) or (provider == 'resend' and not email_values.get('enabled')) else ''
+                    content += f'<details{opened}><summary>{heading}</summary>' + self.form('/settings/email-save', fields, 'Save ' + heading + ' settings', disabled=busy) + '</details>'
+                if pending_email:
+                    provider = pending_email.get('provider', 'smtp')
+                    content += '<p class="notice">Pending email setup: ' + esc(provider.upper()) + ' → ' + esc(pending_email['to']) + '. Activation replaces the current notification backend and migrates its queued messages.</p>'
+                    content += self.form('/settings/email-test', '', 'Send email setup test', disabled=busy)
+                    if email_settings.tested(config_dir, pending_email):
+                        content += self.form('/settings/email-activate', '<label class="check"><input type="checkbox" name="confirm" value="received" required>I received the test email and want to use this delivery method.</label>', 'Activate container email', 'primary', busy)
+                if config.get('email', {}).get('managed') and not unraid:
+                    root = safe_path(config_dir, 'email-outbox')
+                    queued = list(root.glob('*.json'))
+                    content += f'<p>Pending emails: {len(queued)}. Delivery runs in the container and retries failures automatically.</p>'
+                    content += '<details><summary>Turn off email delivery</summary>' + self.form('/settings/email-disable', '<label class="check"><input type="checkbox" name="confirm" value="disable" required>Turn off email delivery and retain queued messages.</label>', 'Disable email', 'danger', busy) + '</details>'
+                    if queued:
+                        from .email_queue import describe as email_description
+                        content += '<p class="notice">' + esc(email_description(config_dir, queued[0].stem) or 'Delivery status updated; refresh this page') + '</p>'
+                content += '</section>'
                 content += '<section class="card"><h2>Storage</h2><p>Your archive uses the folder mounted as /backups. Change host storage through your Docker or Unraid settings, preserving the marker and archive metadata.</p></section>'
             refresh_seconds = 5 if busy else (30 if config.get('schedule_enabled', True) and any(a.get('enabled', True) for a in config['accounts']) else None)
             refresh = f'<meta http-equiv="refresh" content="{refresh_seconds};url=/">' if route == '/' and refresh_seconds else ''
@@ -536,9 +576,21 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                             config['notification_started_at'] = dt.datetime.now(dt.timezone.utc).isoformat()
                         atomic_json(config_dir / 'settings.json', config)
                     code = 'saved'
+                elif route == '/settings/email-save':
+                    email_settings.save(config_dir, data)
+                    code = 'email_saved'
+                elif route == '/settings/email-disable':
+                    email_settings.disable(config_dir, data.get('confirm') == 'disable')
+                    code = 'email_disabled'
+                elif route == '/settings/email-test':
+                    email_settings.test(config_dir)
+                    code = 'email_test'
+                elif route == '/settings/email-activate':
+                    email_settings.activate(config_dir, data.get('confirm') == 'received')
+                    code = 'email_activated'
                 elif route == '/settings/test-notification':
                     result = send(load_config(config_dir), config_dir, 'test notification', 'This is a test; no backup was performed.', kind='test')
-                    if result != 'sent' and not result.startswith('queued for Unraid'):
+                    if result != 'sent' and not result.startswith(('queued for Unraid', 'queued for email')):
                         raise BackupError(result)
                     code = 'test'
                 else:

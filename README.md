@@ -10,9 +10,9 @@ The application must be a complete, standalone Docker container. Normal installa
 
 Required features must not depend on custom host scripts, host cron entries, host package installation, an Unraid plugin, a second companion container, manual configuration-file edits, or privileged access to host services/the Docker socket. Unraid is an optional installation template for the same portable application. A user's existing Immich server and chosen external email/notification provider are configured services, not extra host software we install.
 
-**Current gap:** the legacy Unraid notification bridge and manual SMTP configuration do not meet this setup requirement. The replacement should provide notification configuration and a test action in the dashboard, with delivery and updates handled by the container. Keep existing notification setups working during migration; do not remove their delivery path before a replacement is configured and tested.
+**Email setup:** Resend and SMTP are configured and tested in the dashboard and delivered by an in-container worker. Older installations using the legacy Unraid bridge can migrate after confirming a test email, then remove the host integration with the guarded one-time cleanup script. See [email setup and migration](docs/EMAIL.md).
 
-**Reporting direction:** send the full monthly report directly in the email, including backup results, new originals and storage added per account, and inactivity warnings. Reading the report must not require a dashboard link or dashboard access. Immediate issue alerts remain separate. Email delivery uses the configured mail provider. This records the intended report format; GUI email configuration and the standalone delivery migration still need implementation.
+**Reporting direction:** send the full monthly report directly in the email, including backup results, new originals and storage added per account, and inactivity warnings. Reading the report must not require a dashboard link or dashboard access. Immediate issue alerts remain separate. Email delivery uses the configured mail provider. Reports include every configured account directly in the email.
 
 ## Implemented
 
@@ -23,7 +23,7 @@ Required features must not depend on custom host scripts, host cron entries, hos
 - Remote-deleted files remain local. Metadata generations remain in manifests without automatic pruning.
 - Missing destination detection, free-space reserve, identity checks, locking and timeout/cancellation.
 - Interrupted-write orphan preservation and recovery of missing sidecars from verified history.
-- Immediate issue alerts with optional weekly/monthly per-account summaries and configurable no-new-media warnings. SMTP or an optional Unraid host bridge; delivery disabled until configured.
+- Immediate issue alerts with optional weekly/monthly per-account summaries and configurable no-new-media warnings. Dashboard-configured Resend HTTPS API or SMTP with persistent queued delivery/retries; delivery disabled until configured.
 - Secret-free progress stages/counters in terminal, status command and dashboard; local account-addition command remains available.
 - Non-root application, read-only container root and no Docker socket. Native first-use setup has a limited root bootstrap for empty mount folders, then drops privileges.
 
@@ -75,30 +75,9 @@ Edit `config/settings.json`. Default: daily at 03:00 in `Atlantic/Reykjavik`. In
 
 Fresh installations default to monthly summaries at 09:00 in the backup time zone and a 30-day no-new-media warning. Existing installations keep their saved preferences. Delivery remains disabled until a backend is configured.
 
-On Unraid, the [pilot helper](docs/UNRAID-TEST.md) can reuse existing host notifications without sharing SMTP credentials with the container. Use `enable-notifications` and confirm receipt with `test-notification`. Failures are alerts; successful runs are notices (optional). This backend takes precedence over app SMTP. `/healthz` only reports web-service liveness. Independent monitoring for missed verified backups is not yet implemented; queued notifications do not confirm email delivery.
+Configure email in **Settings → Email delivery**: choose Resend API or SMTP, save, send the setup test, confirm it arrived and activate. Settings include all provider credentials and addresses; no host helper or config-file edits are required. Existing delivery remains active until the tested replacement is explicitly activated. Full weekly/monthly reports stay in the email body. See [email setup, retries and legacy Unraid cleanup](docs/EMAIL.md).
 
-For other Docker hosts, merge this into the `email` configuration:
-
-```json
-{
-  "enabled": true,
-  "host": "smtp.example.com",
-  "port": 587,
-  "security": "starttls",
-  "from": "backup@example.com",
-  "to": "you@example.com",
-  "username": "backup@example.com",
-  "password_file": "keys/smtp-password"
-}
-```
-
-Write the SMTP password locally to the named file, mode 600, owned by the container UID. Implicit TLS uses `security: "tls"`, port 465. Certificates are verified. Test delivery:
-
-```bash
-docker compose run --rm backup test-email
-```
-
-With app SMTP, failures/interruptions trigger an alert with three delivery attempts. Notification failure remains visible separately. Choose Issues only, Every successful backup, Weekly summary or Monthly summary in Settings. Summaries include verified/failed run counts and new originals/bytes per account. Monthly summaries go out on the first; weekly summaries use the selected weekday, both at the selected time in your backup time zone. They cover completed calendar periods (the first begins when enabled), wait for an active backup to finish, and catch up only the latest missed period. No-new-media warnings are optional, global or per account, with one warning per quiet spell after the configured number of days. Quiet libraries do not fail verification. New-original counts start with this update; legacy checks are marked unavailable. The Unraid bridge needs a one-time update for these detailed reports: see [notification upgrades](docs/UNRAID.md#notification-helper-upgrade-for-beta4). A stopped host cannot email: use an independent monitor for host-down alerts. `/healthz` checks service liveness, not backup freshness.
+Delivery is queued persistently under `/config` and handled by a background worker inside the container. Provider failures appear in Settings and retry automatically. Queued messages and local acceptance receipts survive normal container updates with the same config volume. Email acceptance does not guarantee inbox receipt. `/healthz` checks web-service liveness; independent monitoring is needed for an offline host/app.
 
 ## Manual operation and recovery
 

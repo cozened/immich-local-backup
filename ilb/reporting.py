@@ -152,7 +152,7 @@ def _summary(config, rows, start, end, state, now):
             'runs': counts, 'accounts': list(accounts.values())}
 
 
-def message(kind, data):
+def message(kind, data, *, bounded=True):
     """Render validated data only; never forward raw API diagnostics or filenames."""
     def number(value):
         if type(value) is not int or not 0 <= value <= 2**63-1:
@@ -181,7 +181,7 @@ def message(kind, data):
             text += f" WARNING: no new media for {number(item['inactive_days'])} days."
         if not item.get('enabled', True):
             text += ' Backups disabled.'
-        if len('\n'.join(lines)) + len(text) > 5000:
+        if bounded and len('\n'.join(lines)) + len(text) > 5000:
             lines.append(f"{len(data['accounts'])-index} more accounts; see dashboard.")
             break
         lines.append(text)
@@ -239,9 +239,9 @@ def tick(directory, now=None):
             state['attempts'][key] = now.isoformat()
             atomic_json(state_path(directory), state)
             ident = hashlib.sha256(key.encode()).hexdigest()[:32]
-            result = send(config, directory, title, message(kind, data), kind=kind, details=data, event_id=ident)
+            result = send(config, directory, title, message(kind, data, bounded=bool(config.get('unraid', {}).get('enabled'))), kind=kind, details=data, event_id=ident)
             state['last_delivery'] = {'kind': kind, 'at': now.isoformat(), 'result': result, 'event_id': ident}
-            if result == 'sent' or result.startswith(('queued for Unraid', 'handed to Unraid')):
+            if result == 'sent' or result.startswith(('queued for Unraid', 'handed to Unraid', 'queued for email')):
                 state['sent'][key] = now.isoformat()
                 state['attempts'].pop(key, None)
                 return True

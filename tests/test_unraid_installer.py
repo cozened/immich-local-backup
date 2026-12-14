@@ -31,6 +31,8 @@ if args[0]=='create': print('fake-container-id'); sys.exit(0)
 if args[0] in ('start','stop'): sys.exit(0)
 if args[:2]==['image','inspect']: sys.exit(0)
 if args[0]=='exec':
+ if args[-1]=='notification-migration-status':
+  status=os.environ.get('FAKE_MIGRATION_STATUS','blocked');print(status);sys.exit(0 if status=='ready' else 1)
  if 'unraid-message' in args: print(os.environ.get('FAKE_MESSAGE',''));sys.exit(0)
  if args[-1]=='unraid-events': print(os.environ.get('FAKE_EVENTS',''))
  sys.exit(0)
@@ -89,7 +91,7 @@ class InstallerTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.bundle = self.root / "bundle"
         self.bundle.mkdir()
-        for name in ("unraid-test.sh", "unraid.xml", "unraid-native.xml"):
+        for name in ("unraid-test.sh", "unraid.xml", "unraid-native.xml", "unraid-cleanup.sh"):
             source_name = "unraid-pilot.xml.example" if name == "unraid.xml" else name
             shutil.copy(Path(__file__).resolve().parents[1] / "packaging" / source_name, self.bundle / name)
         (self.bundle / "image.tar").write_text("dummy image, fake Docker only")
@@ -234,6 +236,70 @@ class InstallerTests(unittest.TestCase):
 
     def command(self, name):
         return subprocess.run(['bash', str(self.bundle / 'unraid-test.sh'), name], text=True, capture_output=True, env=self.env, timeout=15)
+
+    def cleanup_command(self, apply=False):
+        return subprocess.run(['bash', str(self.bundle / 'unraid-cleanup.sh'), *(['--apply'] if apply else [])], text=True, capture_output=True, env=self.env, timeout=15)
+
+    def prepare_cleanup(self):
+        config, archive = self.ready()
+        result = self.command('enable-notifications')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return config, archive
+
+    def test_cleanup_blocks_until_email_migration_is_ready_and_preview_keeps_files(self):
+        self.prepare_cleanup()
+        original = self.cron.read_bytes()
+        result = self.cleanup_command(True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.cron.read_bytes(), original)
+        self.assertTrue((self.bridge/'unraid-test.sh').exists())
+        self.env['FAKE_MIGRATION_STATUS'] = 'ready'
+        result = self.cleanup_command()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Preview only', result.stdout)
+        self.assertEqual(self.cron.read_bytes(), original)
+
+    def test_cleanup_removes_only_known_bridge_files_and_is_idempotent(self):
+        config, archive = self.prepare_cleanup()
+        settings = (config/'settings.json').read_bytes()
+        marker = (archive/'.immich-local-backup').read_bytes()
+        other = self.cron.parent/'ilb-test-other.cron'
+        other.write_text('1 2 * * * /bin/true # unrelated\n')
+        self.addCleanup(other.unlink, missing_ok=True)
+        self.env['FAKE_MIGRATION_STATUS'] = 'ready'
+        result = self.cleanup_command(True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.bridge.exists())
+        self.assertFalse(self.cron.exists())
+        self.assertIn('unrelated', self.generated_cron.read_text())
+        self.assertEqual((config/'settings.json').read_bytes(), settings)
+        self.assertEqual((archive/'.immich-local-backup').read_bytes(), marker)
+        self.assertEqual(self.cleanup_command(True).returncode, 0)
+        commands = [json.loads(s) for s in (self.root/'docker.log').read_text().splitlines()]
+        self.assertFalse(any(c[0] in ('rm','stop') for c in commands))
+
+    def test_cleanup_refuses_unknown_files_or_modified_cron(self):
+        self.prepare_cleanup()
+        self.env['FAKE_MIGRATION_STATUS'] = 'ready'
+        unknown = self.bridge/'custom-file'
+        unknown.write_text('preserve')
+        self.assertNotEqual(self.cleanup_command(True).returncode, 0)
+        self.assertEqual(unknown.read_text(), 'preserve')
+        unknown.unlink()
+        with self.cron.open('a') as out: out.write('0 1 * * * /bin/true\n')
+        self.assertNotEqual(self.cleanup_command(True).returncode, 0)
+        self.assertTrue((self.bridge/'unraid-test.sh').exists())
+        self.assertIn('/bin/true', self.cron.read_text())
+
+    def test_cleanup_rolls_back_cron_when_refresh_fails(self):
+        self.prepare_cleanup()
+        self.env['FAKE_MIGRATION_STATUS'] = 'ready'
+        original = self.cron.read_bytes()
+        Path('/usr/local/sbin/update_cron').write_text('#!/bin/bash\nexit 1\n')
+        result = self.cleanup_command(True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.cron.read_bytes(), original)
+        self.assertTrue((self.bridge/'unraid-test.sh').exists())
 
     def test_enable_bridge_persists_only_helper_paths_and_five_minute_cron(self):
         config, archive = self.ready()
