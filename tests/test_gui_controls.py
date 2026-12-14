@@ -336,7 +336,10 @@ class GuiControlTests(unittest.TestCase):
         saved = load_config(self.cfg)
         self.assertEqual(saved['email'], self.config['email'])
         self.assertEqual((self.cfg / saved['email_pending']['password_file']).stat().st_mode & 0o777, 0o600)
-        self.assertNotIn(fields['secret'], self.http('/settings')[1])
+        page = self.http('/settings')[1]
+        self.assertNotIn(fields['secret'], page)
+        self.assertIn('action="/settings/email-test"', page)
+        self.assertNotIn('action="/settings/test-notification"', page)
         self.assertEqual(self.post('/settings/email-activate', confirm='received')[0], 409)
         with FakeEmail(403) as source, patch('ilb.notify.RESEND_URL', source.url):
             code, page, _ = self.post('/settings/email-test')
@@ -349,7 +352,7 @@ class GuiControlTests(unittest.TestCase):
         self.assertEqual(self.post('/settings/email-activate', confirm='received')[0], 303)
         self.assertNotIn('unraid', load_config(self.cfg))
         self.assertTrue(migration_ready(self.cfg))
-        self.assertIn('RESEND · inside container', self.http('/settings')[1])
+        self.assertIn('To owner@example.com', self.http('/settings')[1])
         self.assertEqual(self.post('/settings/notifications', notification_mode='monthly', summary_at='09:00', summary_weekday='0', no_new_media_days='30')[0], 303)
         self.assertEqual(self.post('/settings/test-notification')[0], 303)
         self.assertFalse(migration_ready(self.cfg))

@@ -11,13 +11,13 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
-from . import accounts, reporting, email_settings
+from . import accounts, reporting, email_settings, settings_page
 from .auth import Sessions
 from .setup import initialize as initialize_web, dashboard_cookie_namespace
 from .control import job_state, request as request_control
 from .notify import send
 from .runner import database, load_config, lock, run
-from .schedule import WEEKDAYS, description, next_run, validate_schedule
+from .schedule import description, next_run, validate_schedule
 from .storage import BackupError, atomic_json, private_text, safe_path
 
 
@@ -72,12 +72,24 @@ fieldset{border:1px solid #456068;border-radius:8px;margin:20px 0;padding:14px;m
 form:has(#frequency option[value="daily"]:checked) #weekly-days{display:none}
 form:not(:has(#notification-mode option[value="weekly"]:checked)) #summary-weekday{display:none}
 form:has(#notification-mode option[value="issues_only"]:checked) #summary-time,form:has(#notification-mode option[value="every_success"]:checked) #summary-time{display:none}
+.settings-page{max-width:940px}.settings-page h2{margin-bottom:12px}.settings-page h3{font-size:16px}.settings-page input,.settings-page select{max-width:none;min-width:0}
+.settings-page .help-text{color:#a7bab7;font-size:14px;line-height:1.55;margin:8px 0 16px}.settings-page form>button{margin-top:18px}
+.settings-row{display:grid;grid-template-columns:1fr 1fr;gap:16px}.settings-header,.email-status{display:flex;align-items:center;justify-content:space-between;gap:16px}.settings-header{margin-bottom:16px}.settings-header h2{margin:0}
+.settings-report-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px}.detail-value{color:#a7bab7;font-size:12px;margin-left:8px}
+.settings-page .schedule-switch{margin:0 0 18px}.settings-page .check{align-items:flex-start}.settings-page input[type=checkbox]{flex-shrink:0;margin-top:5px}
+.settings-extra,.email-editor{margin-top:18px}.settings-extra summary,.email-editor summary{font-size:14px}.settings-extra input{max-width:350px}.settings-divider{border-top:1px solid #314147;margin-top:24px;padding-top:24px}
+.email-status{margin-bottom:18px}.email-status .help-text{margin:4px 0 0}.email-status form>button{margin:0;white-space:nowrap}.settings-page .next-report{margin:16px 0 0}
+.email-steps{display:flex;gap:24px;padding:0;margin:20px 0;list-style:none;color:#91a8a3;font-size:14px}.email-steps li{display:flex;align-items:center;gap:8px}.email-steps span{display:grid;place-items:center;width:24px;height:24px;border:1px solid #456068;border-radius:50%;font-size:12px}.email-steps [aria-current]{color:#c2f5df}.email-steps [aria-current] span{background:#b5edcf;border-color:#b5edcf;color:#10261b}
+.email-next{border-left:3px solid #a8e9d2;padding:4px 0 4px 18px}.email-next .help-text{margin-bottom:10px}.email-queue{margin:22px 0 0}.settings-storage>summary{font-size:16px;font-weight:650}.settings-storage p{margin-bottom:0;font-size:14px}
+form:has(#email-provider option[value="resend"]:checked) .smtp-fields,form:has(#email-provider option[value="smtp"]:checked) .resend-fields{display:none}
+form:not(:has(#notification-mode option[value="monthly"]:checked)) .report-monthly,form:not(:has(#notification-mode option[value="weekly"]:checked)) .report-weekly{display:none}
 .badge.verified{background:#25473a;color:#b5edcf}.badge.failed,.badge.interrupted{background:#502e34;color:#ffccd2}.badge.running,.badge.paused{background:#41402a;color:#f5e6a5}
 .notice{padding:15px 18px;border:1px solid #45675c;border-radius:9px;background:#20382e;margin:0 0 24px}.error{border-color:#87545c;background:#402b30}
 .history{margin-top:12px;padding-top:16px;border-top:1px solid #314147}.history p{margin:6px 0}.pair{display:grid;grid-template-columns:1fr 1fr;gap:20px}.wrap{overflow-wrap:anywhere}
 footer{color:#91a8a3;font-size:13px;margin-top:28px}details summary{cursor:pointer;color:#b5d7cc}dl{margin:8px 0}dt{color:#a7bab7;font-size:13px}dd{margin:4px 0 14px}
 .login-shell{min-height:100vh;display:grid;place-items:center;padding:24px}.login-card{width:100%;max-width:440px;padding:32px}.login-card .brand{margin-bottom:28px}.login-card h1{font-size:26px}.login-card input{max-width:none}.login-card button{width:100%;margin-top:24px}.login-card .muted{margin-bottom:20px}.logout{margin-top:24px}.logout button{padding:8px 12px}
 @media(max-width:760px){.shell{display:block}aside{padding:18px 20px;border-right:0;border-bottom:1px solid #2b393e}.brand{margin:0 0 12px;font-size:18px}.brand span{display:inline}nav{display:flex;gap:8px}nav a{padding:8px}main{padding:25px 18px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.metric{font-size:22px}.pair{grid-template-columns:1fr}}
+@media(max-width:540px){.settings-row,.settings-row:has(#summary-weekday){grid-template-columns:1fr}.email-steps{gap:14px;font-size:12px}.email-status{align-items:flex-start;flex-direction:column}.settings-page .card{padding:18px}}
 '''
 
 
@@ -205,12 +217,12 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
             if route == '/setup':
                 self.respond(303, 'text/plain', b'', {'Location': '/accounts'})
                 return
-            messages = {'email_disabled': 'Email delivery disabled. Queued messages are retained.', 'email_saved': 'Email settings saved for testing. Current delivery remains active.', 'email_test': 'Test email accepted by the provider. Check your inbox, then confirm and activate.', 'email_activated': 'Container email activated. Queued notifications will be delivered automatically.', 'saved': 'Settings saved.', 'added': 'Account added. Its key is stored privately.', 'setup': 'Setup complete. Test the connection, then start a supervised backup. Daily scheduling is off until you enable it.',
+            messages = {'email_disabled': 'Email delivery disabled. Queued messages are retained.', 'email_saved': 'Email settings saved. Send a setup test below to continue.', 'email_test': 'Test sent. Check your inbox, then confirm receipt below.', 'email_activated': 'Email notifications are on.', 'saved': 'Settings saved.', 'added': 'Account added. Its key is stored privately.', 'setup': 'Setup complete. Test the connection, then start a supervised backup. Daily scheduling is off until you enable it.',
                         'key': 'API key replaced and account identity checked.', 'enabled': 'Account backup setting updated.',
                         'removed': 'Account removed from future backups. Existing archives and backup history were kept.',
                         'started': 'Backup started. Refresh to follow progress.', 'pause': 'Pause requested. Current I/O may take a moment to finish.',
                         'resume': 'Resume requested.', 'stop': 'Stop requested. Downloaded originals will be retained.',
-                        'test': 'Test notification requested. Confirm receipt through your configured channels.',
+                        'test': 'Test email requested. Check your inbox.',
                         'connection': 'Account identity and photo listing succeeded. Original-download access will be checked during backup.'}
             code = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('message', [''])[0]
             try:
@@ -379,79 +391,8 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                 content += '<section class="card"><h2>Add account</h2>' + self.form('/accounts/add', fields, 'Add account', 'primary', busy) + '</section>'
                 content += '<p class="muted">Disabling an account keeps its key and all existing originals. Removing an account keeps its archives and history. Account changes are unavailable while a backup is active.</p>'
             else:
-                title, subtitle = 'Settings', 'Choose when backups run and how results are reported.'
-                checked = lambda value: ' checked' if value else ''
-                frequency = config.get('schedule_frequency', 'daily')
-                choices = ''.join(f'<option value="{value}"{" selected" if frequency == value else ""}>{label}</option>' for value, label in (('daily', 'Daily'), ('weekly', 'Weekly')))
-                weekdays = ''.join(f'<label class="check"><input type="checkbox" name="weekday_{day}"{checked(day in config.get("schedule_days", [0]))}>{name}</label>' for day, name in enumerate(WEEKDAYS))
-                fields = (f'<p class="muted">{esc(schedule_status)}</p>'
-                          f'<label class="check"><input type="checkbox" name="schedule_enabled"{checked(config.get("schedule_enabled", True))}>Enable automatic backups</label>'
-                          f'<label for="frequency">Frequency</label><select id="frequency" name="schedule_frequency">{choices}</select>'
-                          f'<fieldset id="weekly-days"><legend>Weekly days</legend><p><small>Choose one or more days.</small></p><div class="weekdays">{weekdays}</div></fieldset>'
-                          f'<label for="daily">Start time</label><input id="daily" name="daily_at" type="time" required value="{esc(config.get("daily_at", "03:00"))}">'
-                          f'<label for="timezone">Time zone</label><input id="timezone" name="timezone" required maxlength="100" value="{esc(config.get("timezone", "UTC"))}">'
-                          '<p><small>The scheduler checks every 30 seconds. Earlier backups do not skip a later scheduled time. A run started at or after it counts, including a failed or stopped run. A missed time catches up on the same selected day; missed earlier days are not replayed.</small></p>')
-                content = '<section class="card"><h2>Schedule</h2>' + self.form('/settings/save', fields, 'Save settings', 'primary', busy) + '</section>'
-                delivery = (config.get('email', {}).get('provider', 'smtp').upper() + ' · inside container' if config.get('email', {}).get('enabled') else 'Not configured')
-                content += f'<section class="card"><h2>Notifications</h2><p>Delivery: <strong>{delivery}</strong></p><p class="muted">A successful dispatch does not confirm email receipt. Check that the test arrives.</p>'
-                notification_choices = ''.join(f'<option value="{value}"{" selected" if reporting.mode(config) == value else ""}>{label}</option>' for value, label in reporting.MODES.items())
-                summary_days = ''.join(f'<option value="{day}"{" selected" if config.get("summary_weekday", 0) == day else ""}>{name}</option>' for day, name in enumerate(WEEKDAYS))
-                fields = (f'<label for="notification-mode">Successful backups</label><select id="notification-mode" name="notification_mode">{notification_choices}</select>'
-                          '<p><small>Backup failures, interruptions and stopped runs still notify immediately. Weekly summaries cover the preceding week; monthly summaries are sent on the first of the month. Both use the backup time zone. The first summary covers time since enabling it.</small></p>'
-                          f'<div id="summary-weekday"><label for="summary-day">Summary weekday</label><select id="summary-day" name="summary_weekday">{summary_days}</select></div>'
-                          f'<div id="summary-time"><label for="summary-at">Summary time</label><input id="summary-at" type="time" name="summary_at" required value="{esc(config.get("summary_at", "09:00"))}"></div>'
-                          f'<label>No-new-media warning after days<input type="number" name="no_new_media_days" required min="0" max="3650" value="{config.get("no_new_media_days", 0)}"></label>'
-                          '<p><small>0 turns this warning off. For example, 30 warns once after 30 days without newly backed-up originals. Each account can override this setting. Quiet libraries may be normal; this warning does not fail a verified backup. New-file counts start with this reporting update.</small></p>')
-                content += self.form('/settings/notifications', fields, 'Save notifications', 'primary', busy)
-                next_report = reporting.next_summary(config, dt.datetime.now(dt.timezone.utc))
-                if next_report:
-                    content += '<p>Next summary: ' + esc(time_text(next_report, zone)) + '. Delivery waits while a backup is active.</p>'
-                report_delivery = reporting.read_state(config_dir).get('last_delivery')
-                if report_delivery:
-                    if report_delivery.get('event_id'):
-                        from .email_queue import describe as email_description
-                        report_delivery['result'] = email_description(config_dir, report_delivery['event_id']) or report_delivery['result']
-                    content += '<p><small>Last summary or activity dispatch: ' + esc(report_delivery['result']) + ' · ' + esc(time_text(report_delivery['at'], zone)) + '</small></p>'
-                content += '<p><small>Reporting requires the app to be running. Use an external monitor to detect an offline server.</small></p>'
-                content += self.form('/settings/test-notification' , '', 'Send test notification', disabled=not config.get('email', {}).get('enabled')) + '</section>'
-                pending_email = config.get('email_pending')
-                email_values = pending_email or config.get('email', {})
-                content += '<section class="card"><h2>Email delivery</h2><p>Resend and SMTP send directly from this container. Save settings, send a test, then confirm receipt to activate. Existing delivery continues until activation.</p>'
-                for provider, heading in (('resend', 'Resend API'), ('smtp', 'SMTP')):
-                    selected = email_values.get('provider', 'smtp') == provider
-                    sender = email_values.get('from', '')
-                    recipient = email_values.get('to', '')
-                    prefix = 'mail-' + provider
-                    fields = (f'<input type="hidden" name="provider" value="{provider}">'
-                              f'<label for="{prefix}-from">From address</label><input id="{prefix}-from" name="from" type="email" required maxlength="254" value="{esc(sender)}">'
-                              f'<label for="{prefix}-to">Recipient address</label><input id="{prefix}-to" name="to" type="email" required maxlength="254" value="{esc(recipient)}">')
-                    if provider == 'smtp':
-                        fields += (f'<label>SMTP server<input name="host" required maxlength="253" value="{esc(email_values.get("host", "") if selected else "")}" placeholder="smtp.example.com"></label>'
-                                   f'<label>Port<input name="port" type="number" min="1" max="65535" required value="{esc(email_values.get("port", 587) if selected else 587)}"></label>'
-                                   '<label for="mail-security">Connection security</label><select id="mail-security" name="security">' + ''.join(f'<option value="{v}"{" selected" if email_values.get("security", "starttls") == v else ""}>{label}</option>' for v, label in (('starttls', 'STARTTLS (usually port 587)'), ('tls', 'TLS (usually port 465)'))) + '</select>'
-                                   f'<label>Username<input name="username" maxlength="254" autocomplete="username" value="{esc(email_values.get("username", "") if selected else "")}"></label>')
-                    fields += f'<label>{"API key" if provider == "resend" else "Password"}<input name="secret" type="password" maxlength="4096" autocomplete="new-password"></label>'
-                    fields += '<p><small>Credentials are saved privately and never displayed. Leave blank to keep a saved credential for this provider. A changed SMTP host/login requires its password again.</small></p>'
-                    if provider == 'resend':
-                        fields += '<p><small>Use a sending-only Resend API key and a From address on your verified domain. Requests go to Resend over HTTPS.</small></p>'
-                    opened = ' open' if (selected and email_values.get('enabled')) or (provider == 'resend' and not email_values.get('enabled')) else ''
-                    content += f'<details{opened}><summary>{heading}</summary>' + self.form('/settings/email-save', fields, 'Save ' + heading + ' settings', disabled=busy) + '</details>'
-                if pending_email:
-                    provider = pending_email.get('provider', 'smtp')
-                    content += '<p class="notice">Pending email setup: ' + esc(provider.upper()) + ' → ' + esc(pending_email['to']) + '. Activation replaces the current notification backend and migrates its queued messages.</p>'
-                    content += self.form('/settings/email-test', '', 'Send email setup test', disabled=busy)
-                    if email_settings.tested(config_dir, pending_email):
-                        content += self.form('/settings/email-activate', '<label class="check"><input type="checkbox" name="confirm" value="received" required>I received the test email and want to use this delivery method.</label>', 'Activate container email', 'primary', busy)
-                if config.get('email', {}).get('managed'):
-                    root = safe_path(config_dir, 'email-outbox')
-                    queued = list(root.glob('*.json'))
-                    content += f'<p>Pending emails: {len(queued)}. Delivery runs in the container and retries failures automatically.</p>'
-                    content += '<details><summary>Turn off email delivery</summary>' + self.form('/settings/email-disable', '<label class="check"><input type="checkbox" name="confirm" value="disable" required>Turn off email delivery and retain queued messages.</label>', 'Disable email', 'danger', busy) + '</details>'
-                    if queued:
-                        from .email_queue import describe as email_description
-                        content += '<p class="notice">' + esc(email_description(config_dir, queued[0].stem) or 'Delivery status updated; refresh this page') + '</p>'
-                content += '</section>'
-                content += '<section class="card"><h2>Storage</h2><p>Your archive uses the folder mounted as /backups. Change host storage through your Docker or Unraid settings, preserving the marker and archive metadata.</p></section>'
+                title, subtitle = 'Settings', 'Backup schedule, email and reports.'
+                content = settings_page.render(config, config_dir, schedule_status, busy, self.form, time_text)
             refresh_seconds = 5 if busy else (30 if config.get('schedule_enabled', True) and any(a.get('enabled', True) for a in config['accounts']) else None)
             refresh = f'<meta http-equiv="refresh" content="{refresh_seconds};url=/">' if route == '/' and refresh_seconds else ''
             body = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · Immich Local Backup</title><style>{CSS}</style>{refresh}</head>'

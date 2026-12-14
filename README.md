@@ -73,7 +73,7 @@ Edit `config/settings.json`. Default: daily at 03:00 in `Atlantic/Reykjavik`. In
 
 Fresh installations default to monthly summaries at 09:00 in the backup time zone and a 30-day no-new-media warning. Existing installations keep their saved preferences. Delivery remains disabled until a backend is configured.
 
-Configure email in **Settings → Email delivery**: choose Resend API or SMTP, save, send the setup test, confirm it arrived and activate. Settings include all provider credentials and addresses; no host helper or config-file edits are required. Existing delivery remains active until the tested replacement is explicitly activated. Full weekly/monthly reports stay in the email body. See [email setup, retries and legacy Unraid cleanup](docs/EMAIL.md).
+Configure email in **Settings → Email notifications**: choose Resend API or SMTP, save, send the setup test, confirm it arrived and activate. Settings include all provider credentials and addresses; no host helper or config-file edits are required. Existing delivery remains active until the tested replacement is explicitly activated. Full weekly/monthly reports stay in the email body. See [email setup, retries and legacy Unraid cleanup](docs/EMAIL.md).
 
 Delivery is queued persistently under `/config` and handled by a background worker inside the container. Provider failures appear in Settings and retry automatically. Queued messages and local acceptance receipts survive normal container updates with the same config volume. Email acceptance does not guarantee inbox receipt. `/healthz` checks web-service liveness; independent monitoring is needed for an offline host/app.
 

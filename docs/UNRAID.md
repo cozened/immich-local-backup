@@ -33,7 +33,7 @@ The user confirmed that switching the existing Unraid pilot to the registry imag
 
 ## Notifications and updates
 
-From beta.6, configure Resend or SMTP in **Settings → Email delivery**, send its setup test, confirm receipt and activate. Delivery and retries run inside the container; new users need no host helper or cron entries. The private pilot used a now-retired host integration. Its [one-time cleanup](EMAIL.md#remove-an-existing-unraid-host-helper) is only for that installation; do not install a notification helper.
+From beta.6, configure Resend or SMTP in **Settings → Email notifications**, send its setup test, confirm receipt and activate. Delivery and retries run inside the container; new users need no host helper or cron entries. The private pilot used a now-retired host integration. Its [one-time cleanup](EMAIL.md#remove-an-existing-unraid-host-helper) is only for that installation; do not install a notification helper.
 
 The `:beta` tag receives subsequent tested beta releases. Apply updates when no backup is active. The app has no Docker socket and does not update itself. For fixed-version deployment, use a versioned tag such as `:0.1.0-beta.3` instead. Preserve both configuration and archives before upgrades. Use the WebUI on a trusted LAN or through an HTTPS reverse proxy.
 
