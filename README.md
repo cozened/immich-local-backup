@@ -10,7 +10,7 @@ The application must be a complete, standalone Docker container. Normal installa
 
 Required features must not depend on custom host scripts, host cron entries, host package installation, an Unraid plugin, a second companion container, manual configuration-file edits, or privileged access to host services/the Docker socket. Unraid is an optional installation template for the same portable application. A user's existing Immich server and chosen external email/notification provider are configured services, not extra host software we install.
 
-**Email setup:** Resend and SMTP are configured and tested in the dashboard and delivered by an in-container worker. Older installations using the legacy Unraid bridge can migrate after confirming a test email, then remove the host integration with the guarded one-time cleanup script. See [email setup and migration](docs/EMAIL.md).
+**Email setup:** Resend and SMTP are configured and tested in the dashboard and delivered by an in-container worker. The private pilot's retired host integration has a guarded one-time cleanup script; it is not part of new installations. See [email setup and migration](docs/EMAIL.md).
 
 **Reporting direction:** send the full monthly report directly in the email, including backup results, new originals and storage added per account, and inactivity warnings. Reading the report must not require a dashboard link or dashboard access. Immediate issue alerts remain separate. Email delivery uses the configured mail provider. Reports include every configured account directly in the email.
 
@@ -36,8 +36,6 @@ docker pull ghcr.io/cozened/immich-local-backup:beta
 ```
 
 For installation through the Unraid Docker tab, see [Unraid installation instructions](docs/UNRAID.md). A Community Apps listing is pending. The source-build route below remains available.
-
-For the self-contained Unraid image/installer bundle, see [direct Unraid pilot](docs/UNRAID-TEST.md).
 
 Requires Docker with Compose. Create dedicated empty folders, owned by the runtime UID/GID (default 1000:1000). Do not select an existing Immich upload directory.
 

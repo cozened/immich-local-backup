@@ -21,7 +21,8 @@ from ilb.api import Client
 from ilb.control import CURRENT, Controller, BackupStopped, job_state, request as request_control
 from ilb.runner import archive_account, database, load_config, lock, run, run_engine, serve_schedule
 from ilb.storage import BackupError, atomic_json, hashes, private_text
-from ilb.unraid import pending, queue, acknowledge
+from tests.email_fixture import pending, accept, settings
+from ilb.email_queue import enqueue
 from ilb.web import make_server
 from tests.test_mvp import FakeImmich, uid
 from tests.http_session import login_cookie
@@ -57,7 +58,7 @@ class GuiControlTests(unittest.TestCase):
         self.config = {'accounts': [{'name': 'john', 'url': 'https://example.invalid', 'key_file': 'keys/john.key'}],
                        'backup_root': str(self.media), 'destination_id': 'marker', 'minimum_free_bytes': 0,
                        'schedule_enabled': False, 'daily_at': '03:00', 'timezone': 'Atlantic/Reykjavik',
-                       'unraid': {'enabled': True}}
+                       'email': settings()}
         self.save()
         self.server = None
 
@@ -275,19 +276,15 @@ class GuiControlTests(unittest.TestCase):
         self.assertTrue(saved['schedule_enabled'])
         self.assertIn('content="30;url=/"', self.http('/')[1])
         self.assertNotIn('http-equiv="refresh"', self.http('/settings')[1])
-        self.assertNotIn('notify_success', saved['unraid'])  # Backup schedule preserves notification preferences.
+        self.assertEqual(saved['email'], self.config['email'])  # Backup schedule preserves notification preferences.
         self.assertEqual(self.post('/settings/test-notification')[0], 303)
         self.assertEqual(list(pending(self.cfg))[0][1]['kind'], 'test')
 
     def test_notification_preferences_and_account_overrides_authenticated_and_locked(self):
+        self.config['unraid'] = {'enabled': True}  # Retired metadata cannot gate direct email.
+        self.save()
         self.web()
         fields = dict(notification_mode='monthly', summary_at='09:15', summary_weekday='2', no_new_media_days='30')
-        original = (self.cfg / 'settings.json').read_bytes()
-        # Old host helpers cannot consume detailed events yet.
-        self.assertEqual(self.post('/settings/notifications', **fields)[0], 409)
-        self.assertEqual((self.cfg / 'settings.json').read_bytes(), original)
-        self.config['unraid']['bridge_version'] = 2
-        self.save()
         self.assertEqual(self.post('/settings/notifications', **fields)[0], 303)
         saved = load_config(self.cfg)
         self.assertEqual(saved['notification_mode'], 'monthly')
@@ -307,23 +304,23 @@ class GuiControlTests(unittest.TestCase):
         self.assertEqual(self.post('/settings/notifications', **fields)[0], 409)
         page = self.http('/settings')[1]
         self.assertIn('Monthly summary', page)
+        self.assertNotIn('Unraid host notifications', page)
+        self.assertNotIn('Update the Unraid notification helper', page)
         self.assertIn('Issues only', page)
         self.assertNotIn('key-john', page)
         self.assertEqual(self.http('/settings/notifications', fields, auth=False)[0], 303)
         self.assertEqual(self.http('/settings/notifications', fields)[0], 403)
 
-    def test_summary_dispatch_status_changes_after_unraid_acknowledgement(self):
-        self.config['unraid']['bridge_version'] = 2
-        self.save()
+    def test_summary_dispatch_status_changes_after_email_acceptance(self):
         self.web()
         ident = 'a' * 32
-        result = queue(self.cfg, 'activity', details={'name': 'john', 'days': 30}, event_id=ident)
+        enqueue(self.cfg, 'activity warning', 'john: no new originals', 'activity', event_id=ident)
         atomic_json(self.cfg / 'notification-state.json', {'accounts': {}, 'sent': {}, 'attempts': {},
-                    'last_delivery': {'kind': 'activity', 'event_id': ident, 'at': '2026-12-13T10:00:00+00:00', 'result': result}})
-        self.assertIn('queued for Unraid', self.http('/settings')[1])
-        acknowledge(self.cfg, ident)
+                    'last_delivery': {'kind': 'activity', 'event_id': ident, 'at': '2026-12-13T10:00:00+00:00', 'result': 'queued for email'}})
+        self.assertIn('queued for email', self.http('/settings')[1])
+        accept(self.cfg)
         page = self.http('/settings')[1]
-        self.assertIn('handed to Unraid (email receipt not confirmed)', page)
+        self.assertIn('accepted by smtp (email receipt not confirmed)', page)
         self.assertNotIn('Last summary or activity dispatch: queued', page)
 
     def test_resend_setup_migration_is_private_and_requires_received_test(self):
@@ -337,7 +334,7 @@ class GuiControlTests(unittest.TestCase):
             self.assertEqual(self.post('/settings/email-save', **fields)[0], 409)
         self.assertEqual(self.post('/settings/email-save', **fields)[0], 303)
         saved = load_config(self.cfg)
-        self.assertTrue(saved['unraid']['enabled'])
+        self.assertEqual(saved['email'], self.config['email'])
         self.assertEqual((self.cfg / saved['email_pending']['password_file']).stat().st_mode & 0o777, 0o600)
         self.assertNotIn(fields['secret'], self.http('/settings')[1])
         self.assertEqual(self.post('/settings/email-activate', confirm='received')[0], 409)
@@ -345,12 +342,12 @@ class GuiControlTests(unittest.TestCase):
             code, page, _ = self.post('/settings/email-test')
             self.assertEqual(code, 409)
             self.assertNotIn(fields['secret'], page)
-            self.assertTrue(load_config(self.cfg)['unraid']['enabled'])
+            self.assertEqual(load_config(self.cfg)['email'], self.config['email'])
             source.code = 200
             self.assertEqual(self.post('/settings/email-test')[0], 303)
         self.assertEqual(self.post('/settings/email-activate')[0], 409)
         self.assertEqual(self.post('/settings/email-activate', confirm='received')[0], 303)
-        self.assertFalse(load_config(self.cfg)['unraid']['enabled'])
+        self.assertNotIn('unraid', load_config(self.cfg))
         self.assertTrue(migration_ready(self.cfg))
         self.assertIn('RESEND · inside container', self.http('/settings')[1])
         self.assertEqual(self.post('/settings/notifications', notification_mode='monthly', summary_at='09:00', summary_weekday='0', no_new_media_days='30')[0], 303)

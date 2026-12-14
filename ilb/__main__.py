@@ -102,12 +102,9 @@ def main():
     parser = argparse.ArgumentParser(description="Verified local archives of remote Immich originals")
     parser.add_argument("--config", default=os.environ.get("ILB_CONFIG", "/config"))
     parser.add_argument("--engine", default=os.environ.get("ILB_ENGINE", "/usr/local/bin/immich-archiver"))
-    parser.add_argument("command", choices=["init", "run", "serve", "status", "password", "test-email", "add-account", "enable-unraid", "enable-unraid-v2", "unraid-events", "unraid-ack", "unraid-message", "notification-migration-status"])
+    parser.add_argument("command", choices=["init", "run", "serve", "status", "password", "test-email", "add-account", "notification-migration-status"])
     parser.add_argument("--backup-root", default=os.environ.get("ILB_BACKUP_ROOT", "/backups"))
-    parser.add_argument("notification_id", nargs="?")
     args = parser.parse_args()
-    if (args.command in {"unraid-ack", "unraid-message"}) != (args.notification_id is not None):
-        parser.error("Only unraid-ack and unraid-message require a notification ID")
     if args.command not in {"serve", "init"}:
         for name in ("ILB_SETUP_PASSWORD", "ILB_ADMIN_USERNAME", "ILB_ADMIN_PASSWORD"):
             os.environ.pop(name, None)
@@ -129,32 +126,11 @@ def main():
             print("Dashboard username:", username)
             print("Dashboard password (keep private):")
             print(password)
-        elif args.command in {"enable-unraid", "enable-unraid-v2"}:
-            with lock(args.config):
-                config = load_config(args.config)
-                config.setdefault("unraid", {}).update(enabled=True, bridge_version=2 if args.command == "enable-unraid-v2" else 1)
-                reporting.validate(config)
-                atomic_json(Path(args.config) / "settings.json", config)
-            print("Unraid notifications enabled. Install/schedule the host bridge and test delivery.")
         elif args.command == "notification-migration-status":
             from .email_settings import migration_ready
             ready = migration_ready(args.config)
             print('ready' if ready else 'blocked: configure, test and activate container email; wait for pending notifications to drain')
             return 0 if ready else 1
-        elif args.command == "unraid-events":
-            from .unraid import pending
-            for ident, event in pending(args.config) if load_config(args.config).get("unraid", {}).get("enabled") else []:
-                print(ident + " " + event["kind"])
-        elif args.command == "unraid-message":
-            from .unraid import encoded_message
-            print(encoded_message(args.config, args.notification_id))
-        elif args.command == "unraid-ack":
-            from .unraid import acknowledge
-            run_id = acknowledge(args.config, args.notification_id)
-            if run_id:
-                with contextlib.closing(database(args.config)) as db:
-                    db.execute("UPDATE runs SET notification=? WHERE id=?", ("handed to Unraid (email receipt not confirmed)", run_id))
-                    db.commit()
         elif args.command == "run":
             success = run(args.config, args.engine)
             from .email_queue import drain
@@ -166,7 +142,7 @@ def main():
         elif args.command == "test-email":
             result = send(load_config(args.config), args.config, "test notification", "This is a test; no backup was performed.", kind="test")
             print(result)
-            return 0 if result == "sent" or result.startswith(("queued for Unraid", "queued for email")) else 1
+            return 0 if result == "sent" or result.startswith("queued for email") else 1
         elif args.command == "status":
             progress = Path(args.config) / "progress.json"
             if progress.exists():

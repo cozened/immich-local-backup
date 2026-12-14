@@ -117,14 +117,14 @@ def activate(directory, confirmed):
         config.setdefault('notification_mode', mode(config))
         config['email'] = settings
         config.pop('email_pending', None)
-        config.setdefault('unraid', {})['enabled'] = False
+        config.pop('unraid', None)
         config['email_confirmed'] = fingerprint(directory, settings)
         atomic_json(directory / 'settings.json', config)
 
 
 def migration_ready(directory):
     from .runner import load_config
-    from .unraid import pending
+    from .legacy_notifications import pending
     config = load_config(directory)
     settings = config.get('email', {})
     if config.get('unraid', {}).get('enabled') or not settings.get('enabled') or not settings.get('managed'):

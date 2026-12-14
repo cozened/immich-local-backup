@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 import contextlib
+import io
 import json
 import os
 import re
@@ -106,29 +107,16 @@ class SetupTests(unittest.TestCase):
             initialize(self.config, self.archive, 'other', 'https://example.invalid', 'other-api-key')
         self.assertEqual(private_text(self.config / 'dashboard-token'), self.token)
 
-    def test_new_notification_defaults_require_current_bridge_and_preserve_saved_preferences(self):
+    def test_retired_host_commands_cannot_be_enabled(self):
         from ilb.__main__ import main
         initialize(self.config, self.archive, 'primary', 'https://example.invalid', 'private-key')
         settings = self.config / 'settings.json'
         original = settings.read_bytes()
-        with patch('sys.argv', ['ilb', '--config', str(self.config), 'enable-unraid']), patch('signal.signal'), patch('builtins.print') as output:
-            self.assertEqual(main(), 1)
-        self.assertIn('Update the Unraid notification helper', output.call_args.args[0])
+        for command in ('enable-unraid', 'enable-unraid-v2', 'unraid-events', 'unraid-ack', 'unraid-message'):
+            with patch('sys.argv', ['ilb', '--config', str(self.config), command]), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    main()
         self.assertEqual(settings.read_bytes(), original)
-        with patch('sys.argv', ['ilb', '--config', str(self.config), 'enable-unraid-v2']), patch('signal.signal'), patch('builtins.print'):
-            self.assertEqual(main(), 0)
-        saved = json.loads(settings.read_text())
-        self.assertEqual(saved['unraid']['bridge_version'], 2)
-        self.assertEqual(saved['notification_mode'], 'monthly')
-        self.assertEqual(saved['no_new_media_days'], 30)
-        # Legacy configurations retain their explicit successful-run preference.
-        saved.pop('notification_mode')
-        saved.pop('no_new_media_days')
-        saved['notify_success'] = False
-        atomic_json(settings, saved)
-        with patch('sys.argv', ['ilb', '--config', str(self.config), 'enable-unraid-v2']), patch('signal.signal'), patch('builtins.print'):
-            self.assertEqual(main(), 0)
-        self.assertEqual(json.loads(settings.read_text()), saved)
 
     def test_custom_admin_first_start_and_blank_restart_preserve_credentials(self):
         fresh = self.root / 'fresh'

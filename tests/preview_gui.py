@@ -27,7 +27,7 @@ def main():
         atomic_json(config / 'settings.json', {
             'accounts': accounts, 'backup_root': str(archive), 'destination_id': 'preview-only',
             'minimum_free_bytes': 0, 'schedule_enabled': False, 'daily_at': '03:00',
-            'timezone': 'Atlantic/Reykjavik', 'unraid': {'enabled': True}})
+            'timezone': 'Atlantic/Reykjavik', 'email': {'enabled': False}})
         run(config, '/usr/local/bin/immich-archiver')
         server = make_server(config, 'preview-only-password', ('0.0.0.0', 8080))
         try:

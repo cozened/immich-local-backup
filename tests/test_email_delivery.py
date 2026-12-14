@@ -17,7 +17,7 @@ from ilb import email_settings, email_queue
 from ilb.notify import send, transport
 from ilb.runner import load_config, lock, database
 from ilb.storage import BackupError, atomic_json
-from ilb.unraid import queue, pending
+from ilb.legacy_notifications import pending
 
 
 class FakeEmail:
@@ -102,7 +102,7 @@ class EmailTests(unittest.TestCase):
         with self.assertRaisesRegex(BackupError, 'Confirm'): email_settings.activate(self.root, False)
         email_settings.activate(self.root, True)
         saved = load_config(self.root)
-        self.assertFalse(saved['unraid']['enabled'])
+        self.assertNotIn('unraid', saved)
         self.assertEqual(saved['notification_mode'], 'every_success')
         self.assertTrue(email_settings.migration_ready(self.root))
         fields = dict(self.fields, to='other@example.com', secret='')
@@ -166,12 +166,23 @@ class EmailTests(unittest.TestCase):
         self.assertEqual(len(list((self.root/'email-outbox').glob('*.json'))), 1)
         self.assertFalse(email_settings.migration_ready(self.root))
 
+    def test_retired_host_flag_cannot_override_direct_email_or_create_host_events(self):
+        config = self.configure()
+        config['unraid'] = {'enabled': True}
+        atomic_json(self.root / 'settings.json', config)
+        self.assertTrue(send(config, self.root, 'test', 'body').startswith('queued for email'))
+        self.assertFalse((self.root / 'unraid-outbox').exists())
+        with patch('ilb.notify.transport', return_value='sent') as delivery:
+            email_queue.drain(self.root)
+        delivery.assert_called_once()
+        self.assertEqual(list((self.root / 'email-outbox').glob('*.json')), [])
+
     def test_migration_keeps_all_accounts_and_retains_pending_until_durable(self):
         from ilb.reporting import _summary
         data = _summary(dict(self.config, notification_mode='monthly'), [], dt.datetime(2026,11,1,tzinfo=dt.timezone.utc), dt.datetime(2026,12,1,tzinfo=dt.timezone.utc), {}, dt.datetime(2026,12,1,tzinfo=dt.timezone.utc))
         item = {'name': 'Account', 'added_files': 3, 'added_bytes': 2000, 'verified': 1, 'failed': 0, 'unknown': 0, 'inactive_days': None, 'enabled': True}
         data['accounts'] = [dict(item, name='Account '+str(i)) for i in range(100)]
-        queue(self.root, 'summary', details=data, event_id='c'*32)
+        atomic_json(self.root / 'unraid-outbox' / ('c'*32+'.json'), {'kind': 'summary', 'details': data})
         self.configure()
         self.assertFalse(email_settings.migration_ready(self.root))
         with patch('ilb.email_queue.atomic_json', side_effect=OSError('full')):

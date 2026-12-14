@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ilb.runner import database
 from ilb.storage import atomic_json
-from ilb.unraid import pending
+from tests.email_fixture import pending, settings as email_settings
 from tests.test_mvp import FakeImmich
 
 
@@ -35,7 +35,7 @@ def main():
             'accounts': [{'name': 'John Doe', 'url': source.url, 'key_file': 'key'}],
             'backup_root': str(archive), 'destination_id': 'schedule-smoke', 'minimum_free_bytes': 0,
             'schedule_enabled': True, 'daily_at': target.strftime('%H:%M'), 'timezone': 'Atlantic/Reykjavik',
-            'unraid': {'enabled': True}, 'notify_success': True}
+            'email': email_settings(), 'notify_success': True}
         if os.environ.get('ILB_SCHEDULE_SMOKE_WEEKLY') == 'yes':
             settings.update(schedule_frequency='weekly', schedule_days=[target.weekday()])
         atomic_json(config / 'settings.json', settings)

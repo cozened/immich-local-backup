@@ -88,4 +88,6 @@ class SourceOfferTests(unittest.TestCase):
             self.assertIn(prefix + 'upstream/immich-archiver/go.mod', names)
             self.assertIn(prefix + 'upstream/immich-archiver/LICENSE', names)
             self.assertIn(prefix + 'engine/hardening.patch', names)
-            self.assertIn(prefix + 'packaging/unraid-test.sh', names)
+            self.assertIn(prefix + 'packaging/unraid-native.xml', names)
+            self.assertNotIn(prefix + 'packaging/unraid-test.sh', names)
+            self.assertNotIn(prefix + 'ilb/unraid.py', names)

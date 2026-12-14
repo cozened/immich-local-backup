@@ -80,13 +80,7 @@ def transport(settings, config_dir, subject, body, ident=None):
     return 'Email delivery failed; check SMTP configuration/connectivity'
 
 
-def send(config, config_dir, subject, body, *, kind='failed', run_id=None, details=None, event_id=None):
-    if config.get('unraid', {}).get('enabled'):
-        from .unraid import queue
-        try:
-            return queue(config_dir, kind, run_id, details=details, event_id=event_id)
-        except Exception:
-            return 'Unraid notification queue failed; check config storage'
+def send(config, config_dir, subject, body, *, kind='failed', run_id=None, event_id=None):
     settings = config.get('email', {})
     if not settings.get('enabled'):
         return 'disabled'

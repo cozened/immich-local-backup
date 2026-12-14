@@ -6,7 +6,7 @@
   <Privileged>false</Privileged>
   <Beta>true</Beta>
   <Category>Backup:</Category>
-  <Overview>Back up original photos and videos from one or more remote Immich accounts to local storage. Includes checksum verification, retained originals, scheduling, account management, and Start/Pause/Resume/Stop controls. Beta: use a supervised first backup. Select dedicated folders, set Admin username/password, Apply, then open WebUI. Blank login fields retain existing credentials; new installations default to admin / immich-backup. No remote media is edited or deleted. Native Unraid notifications use the separate optional host helper.</Overview>
+  <Overview>Back up original photos and videos from one or more remote Immich accounts to local storage. Includes checksum verification, retained originals, scheduling, account management, and Start/Pause/Resume/Stop controls. Beta: use a supervised first backup. Select dedicated folders, set Admin username/password, Apply, then open WebUI. Blank login fields retain existing credentials; new installations default to admin / immich-backup. No remote media is edited or deleted. Configure Resend or SMTP email directly in the dashboard; no host notification helper is required.</Overview>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <ExtraParams>--user 0:0 --read-only --cap-drop=ALL --cap-add=CHOWN --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --security-opt=no-new-privileges:true --tmpfs /tmp:rw,size=64m,mode=1777 --stop-timeout=90 --init</ExtraParams>
   <Config Name="Web interface" Target="8080" Default="8097" Mode="tcp" Description="Use a trusted LAN or HTTPS proxy. Do not forward this port directly from the Internet." Type="Port" Display="always" Required="true" Mask="false">8097</Config>

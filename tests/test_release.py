@@ -20,6 +20,9 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(manifest['source_url'], 'https://github.com/cozened/immich-local-backup')
             source = output / manifest['source_directory']
             self.assertTrue((source / '.github/workflows/build.yml').is_file())
+            for retired in ('packaging/unraid-test.sh', 'packaging/make-unraid-bundle.sh', 'packaging/unraid-pilot.xml.example', 'ilb/unraid.py', 'docs/UNRAID-TEST.md'):
+                self.assertFalse((source / retired).exists())
+            self.assertNotIn('host helper', ET.parse(source / 'packaging/unraid-native.xml').getroot().findtext('Overview'))
             self.assertTrue(ET.parse(source / 'ca_profile.xml').getroot().findtext('Profile'))
             self.assertFalse((output / 'unraid-templates').exists())
             template = ET.parse(source / 'packaging/unraid-native.xml').getroot()

@@ -53,13 +53,13 @@ def describe(directory, ident):
 
 
 def _migrate(directory):
-    from .unraid import pending
+    from .legacy_notifications import pending
     from .reporting import message
     from .runner import database
     for ident, event in pending(directory):
         kind = event['kind']
         if kind in ('summary', 'summary_warning', 'activity'):
-            body = message(kind, event['details'], bounded=False)
+            body = message(kind, event['details'])
         else:
             body = {'verified': 'Backup completed and original-file integrity checks passed.',
                     'failed': 'Backup failed. Check the local backup history for details.',
@@ -89,7 +89,7 @@ def drain(directory, now=None):
     with handle:
         config = load_config(directory)
         settings = config.get('email', {})
-        if config.get('unraid', {}).get('enabled') or not settings.get('enabled') or not settings.get('managed'):
+        if not settings.get('enabled') or not settings.get('managed'):
             return
         _migrate(directory)
         active_fingerprint = fingerprint(directory, settings)

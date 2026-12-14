@@ -13,7 +13,7 @@ from ilb.notify import send
 from ilb.progress import Progress, local_counts
 from ilb.runner import run, lock, run_engine
 from ilb.storage import BackupError, atomic_json, private_text
-from ilb.unraid import pending, acknowledge
+from tests.email_fixture import pending, accept, settings
 
 
 class ProgressNotificationTests(unittest.TestCase):
@@ -74,25 +74,20 @@ class ProgressNotificationTests(unittest.TestCase):
         self.assertNotIn('hidden-key', json.dumps(snapshots))
         self.assertNotIn('hidden-key', output.getvalue())
 
-    def test_unraid_outbox_never_contains_server_messages_or_credentials(self):
-        config = {'unraid': {'enabled': True}, 'email': {'enabled': True}}
-        with patch('ilb.notify.smtplib.SMTP') as smtp:
-            self.assertTrue(send(config, self.root, 'secret key', 'private filenames', kind='failed', run_id='run1').startswith('queued'))
-            smtp.assert_not_called()
-        events = list(pending(self.root))
-        self.assertEqual(len(events), 1)
-        ident, event = events[0]
+    def test_email_outbox_is_private_and_does_not_send_inline(self):
+        config = {'email': settings()}
+        with patch('ilb.notify.transport') as transport:
+            self.assertTrue(send(config, self.root, 'backup failed', 'Check backup history', kind='failed', run_id='run1').startswith('queued'))
+            transport.assert_not_called()
+        ident, event = pending(self.root)[0]
         self.assertEqual(event['kind'], 'failed')
-        self.assertNotIn('secret', json.dumps(event))
-        self.assertEqual(acknowledge(self.root, ident), 'run1')
-        self.assertEqual(list(pending(self.root)), [])
-        with self.assertRaises(BackupError):
-            acknowledge(self.root, '../../settings')
+        self.assertEqual((self.root/'email-outbox'/f'{ident}.json').stat().st_mode & 0o777, 0o600)
+        self.assertNotIn('password', json.dumps(event))
 
-    def test_unraid_queue_write_failure_is_reported(self):
-        with patch('ilb.unraid.atomic_json', side_effect=OSError('sensitive text')):
-            result = send({'unraid': {'enabled': True}}, self.root, 'test', 'body', kind='test')
-        self.assertIn('failed', result)
+    def test_email_queue_write_failure_is_reported_without_raw_diagnostics(self):
+        with patch('ilb.email_queue.atomic_json', side_effect=OSError('sensitive text')):
+            result = send({'email': settings()}, self.root, 'test', 'body', kind='test')
+        self.assertIn('unavailable', result)
         self.assertNotIn('sensitive', result)
 
     def config(self):
@@ -100,24 +95,23 @@ class ProgressNotificationTests(unittest.TestCase):
         config_dir.mkdir()
         (config_dir / 'keys').mkdir()
         (config_dir / 'keys/john.key').write_text('old-key')
-        config = {'accounts': [{'name': 'john', 'url': 'https://example.invalid', 'key_file': 'keys/john.key'}], 'unraid': {'enabled': True}}
+        config = {'accounts': [{'name': 'john', 'url': 'https://example.invalid', 'key_file': 'keys/john.key'}], 'email': settings(), 'notify_success': True}
         atomic_json(config_dir / 'settings.json', config)
         return config_dir, config
 
-    def test_success_queues_notice_failure_queues_alert_and_no_duplicate_after_ack(self):
+    def test_success_and_failure_use_container_queue(self):
         directory, config = self.config()
         with patch('ilb.runner.archive_account', return_value={'account': 'john', 'status': 'verified'}), contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(run(directory, 'unused'))
         ident, event = list(pending(directory))[0]
         self.assertEqual(event['kind'], 'verified')
-        acknowledge(directory, ident)
+        accept(directory)
         with patch('ilb.runner.archive_account', side_effect=BackupError('Failure')), contextlib.redirect_stdout(io.StringIO()):
             self.assertFalse(run(directory, 'unused'))
         self.assertEqual([e['kind'] for _, e in pending(directory)], ['failed'])
 
     def test_digest_and_issues_only_modes_suppress_success_but_keep_failures_immediate(self):
         directory, config = self.config()
-        config['unraid']['bridge_version'] = 2
         for mode in ('issues_only', 'weekly', 'monthly'):
             config['notification_mode'] = mode
             atomic_json(directory / 'settings.json', config)
@@ -128,7 +122,7 @@ class ProgressNotificationTests(unittest.TestCase):
                 self.assertFalse(run(directory, 'unused'))
             events = list(pending(directory))
             self.assertEqual([e['kind'] for _, e in events], ['failed'])
-            acknowledge(directory, events[0][0])
+            accept(directory)
 
     def test_add_account_preserves_old_key_and_archive_settings(self):
         directory, config = self.config()
@@ -136,7 +130,7 @@ class ProgressNotificationTests(unittest.TestCase):
             add_account(directory)
         updated = json.loads((directory / 'settings.json').read_text())
         self.assertEqual(updated['accounts'][0], config['accounts'][0])
-        self.assertEqual(updated['unraid'], config['unraid'])
+        self.assertEqual(updated['email'], config['email'])
         self.assertEqual((directory / 'keys/john.key').read_text(), 'old-key')
         self.assertEqual(private_text(directory / 'keys/John Doe.key'), 'new-key')
         with lock(directory), patch('builtins.input') as prompt:
