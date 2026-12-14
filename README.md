@@ -4,6 +4,16 @@ A Docker-first application for verified original photos and videos from remote I
 
 **Early beta, not a stable release.** Originals come first. Albums, database export, full account reconstruction and automatic archive pruning are outside this version.
 
+## Standalone deployment requirement
+
+The application must be a complete, standalone Docker container. Normal installation and operation must use the dashboard or standard container settings: select configuration/archive mounts and a web port, then enter account and notification-provider settings. Scheduling, verification, reporting and notification delivery must run inside the container. Normal Docker image updates must update all application components without a separate host update step.
+
+Required features must not depend on custom host scripts, host cron entries, host package installation, an Unraid plugin, a second companion container, manual configuration-file edits, or privileged access to host services/the Docker socket. Unraid is an optional installation template for the same portable application. A user's existing Immich server and chosen external email/notification provider are configured services, not extra host software we install.
+
+**Current gap:** the legacy Unraid notification bridge and manual SMTP configuration do not meet this setup requirement. The replacement should provide notification configuration and a test action in the dashboard, with delivery and updates handled by the container. Keep existing notification setups working during migration; do not remove their delivery path before a replacement is configured and tested.
+
+**Proposed reporting direction:** retain monthly reports in the authenticated dashboard and send a short report-ready notification linking to the full report. Immediate issue alerts remain separate. Email delivery still needs a configured mail provider. Report links should use an explicitly configured dashboard URL and the normal login; they must not expose credentials or require public Internet access. This is a design note, not a claim that report pages or GUI email configuration are implemented.
+
 ## Implemented
 
 - Independent account keys/folders, daily or selected-weekday scheduling, manual runs and persistent history.
