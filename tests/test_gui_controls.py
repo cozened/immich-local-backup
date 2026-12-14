@@ -295,6 +295,10 @@ class GuiControlTests(unittest.TestCase):
         with lock(self.cfg):
             self.assertEqual(self.post('/settings/notifications', **fields)[0], 409)
             self.assertEqual(self.post('/accounts/activity', name='john', days='7')[0], 409)
+            page = self.http('/settings')[1]
+            test_form = re.search(r'<form[^>]+action="/settings/test-notification"[^>]*>(.*?)</form>', page, re.S).group(1)
+            self.assertNotIn('disabled', test_form)
+            self.assertEqual(self.post('/settings/test-notification')[0], 303)
         self.assertEqual(self.post('/accounts/activity', name='john', days='7')[0], 303)
         self.assertEqual(load_config(self.cfg)['accounts'][0]['no_new_media_days'], 7)
         self.assertEqual(self.post('/accounts/activity', name='john', days='')[0], 303)

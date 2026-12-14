@@ -44,7 +44,7 @@ def _email(config, directory, busy, form, format_time):
     if enabled:
         content += '<div class="email-status"><div><strong>' + provider_name(active) + '</strong><p class="help-text wrap">To ' + esc(active.get('to', '')) + '</p></div>'
         if not pending:
-            content += form('/settings/test-notification', '', 'Send test email', disabled=busy)
+            content += form('/settings/test-notification', '', 'Send test email')
         content += '</div>'
     elif not pending:
         content += '<p class="help-text">Set up email to receive alerts and backup reports.</p>'
