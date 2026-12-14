@@ -12,7 +12,7 @@ Required features must not depend on custom host scripts, host cron entries, hos
 
 **Current gap:** the legacy Unraid notification bridge and manual SMTP configuration do not meet this setup requirement. The replacement should provide notification configuration and a test action in the dashboard, with delivery and updates handled by the container. Keep existing notification setups working during migration; do not remove their delivery path before a replacement is configured and tested.
 
-**Proposed reporting direction:** retain monthly reports in the authenticated dashboard and send a short report-ready notification linking to the full report. Immediate issue alerts remain separate. Email delivery still needs a configured mail provider. Report links should use an explicitly configured dashboard URL and the normal login; they must not expose credentials or require public Internet access. This is a design note, not a claim that report pages or GUI email configuration are implemented.
+**Reporting direction:** send the full monthly report directly in the email, including backup results, new originals and storage added per account, and inactivity warnings. Reading the report must not require a dashboard link or dashboard access. Immediate issue alerts remain separate. Email delivery uses the configured mail provider. This records the intended report format; GUI email configuration and the standalone delivery migration still need implementation.
 
 ## Implemented
 
