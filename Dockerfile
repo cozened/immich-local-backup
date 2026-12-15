@@ -33,7 +33,7 @@ LABEL org.opencontainers.image.title="Immich Local Backup" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.source="${SOURCE_URL}" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 ILB_APP_VERSION=${APP_VERSION}
 WORKDIR /app
 COPY --from=engine /out/immich-archiver /usr/local/bin/immich-archiver
 # Corresponding engine source, exact patch and license accompany this private build.

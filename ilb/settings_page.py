@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Settings presentation: schedule, email setup and notification preferences."""
+"""Task-based settings pages with ordinary links styled as navigation tabs."""
 import datetime as dt
 import html
+from zoneinfo import ZoneInfo
 
 from . import email_settings, reporting
 from .email_queue import describe
@@ -9,28 +10,72 @@ from .storage import safe_path
 from .schedule import WEEKDAYS
 
 
+TABS = (('/settings', 'Backup schedule'), ('/settings/notifications', 'Notifications'),
+        ('/settings/email', 'Email delivery'))
+
+
 def esc(value):
     return html.escape(str(value), quote=True)
 
 
-def render(config, directory, schedule_status, busy, form, format_time):
+def render(config, directory, schedule_status, busy, form, format_time, route='/settings'):
+    links = ''.join(f'<a href="{path}"{" aria-current=\"page\"" if path == route else ""}>{label}</a>' for path, label in TABS)
+    content = '<div class="settings-page"><nav class="settings-tabs" aria-label="Settings">' + links + '</nav>'
+    if route == '/settings/notifications':
+        content += _notifications(config, busy, form)
+    elif route == '/settings/email':
+        content += _email(config, directory, busy, form, format_time)
+    else:
+        content += _schedule(config, schedule_status, busy, form)
+    return content + '</div>'
+
+
+def _schedule(config, schedule_status, busy, form):
     checked = lambda value: ' checked' if value else ''
     frequency = config.get('schedule_frequency', 'daily')
     choices = ''.join(f'<option value="{value}"{" selected" if frequency == value else ""}>{label}</option>' for value, label in (('daily', 'Daily'), ('weekly', 'Weekly')))
     weekdays = ''.join(f'<label class="check"><input type="checkbox" name="weekday_{day}"{checked(day in config.get("schedule_days", [0]))}>{name}</label>' for day, name in enumerate(WEEKDAYS))
     fields = ('<label class="check schedule-switch"><input type="checkbox" name="schedule_enabled"' + checked(config.get('schedule_enabled', True)) + '>Automatic backups</label>'
-              '<div class="schedule-fields"><div class="settings-row">'
+              '<div class="settings-row">'
               f'<div><label for="frequency">Repeat</label><select id="frequency" name="schedule_frequency">{choices}</select></div>'
               f'<div><label for="daily">Start time</label><input id="daily" name="daily_at" type="time" required value="{esc(config.get("daily_at", "03:00"))}"></div></div>'
               f'<fieldset id="weekly-days"><legend>Run on</legend><div class="weekdays">{weekdays}</div></fieldset>'
-              f'<details class="settings-extra"><summary>Time zone <span class="detail-value">{esc(config.get("timezone", "UTC"))}</span></summary><label for="timezone">Time zone</label><input id="timezone" name="timezone" required maxlength="100" value="{esc(config.get("timezone", "UTC"))}">'
-              '<p class="help-text">A missed time catches up later on the same scheduled day. Missed earlier days are skipped. Allow up to 30 seconds for a run to start.</p></details></div>')
-    content = ('<div class="settings-page"><section class="card"><h2>Backup schedule</h2>'
-               f'<p class="help-text">{esc(schedule_status)}</p>' + form('/settings/save', fields, 'Save schedule', 'primary', busy) + '</section>')
-    content += _email(config, directory, busy, form, format_time)
-    content += ('<details class="card settings-storage"><summary>Storage</summary>'
-                '<p>Backups use the archive folder you selected in Docker or Unraid. Change that folder in your container settings, keeping the existing files and configuration together.</p></details></div>')
-    return content
+              f'<label for="timezone">Time zone</label><input id="timezone" name="timezone" required maxlength="100" value="{esc(config.get("timezone", "UTC"))}">'
+              '<p class="help-text">A missed time catches up later on the same scheduled day. Missed earlier days are skipped. Allow up to 30 seconds for a run to start.</p>')
+    return ('<section class="card"><h2>Backup schedule</h2>'
+            f'<p class="help-text">{esc(schedule_status)}</p>' + form('/settings/save', fields, 'Save backup schedule', 'primary', busy) + '</section>'
+            '<section class="card settings-storage"><h2>Backup storage</h2>'
+            '<p class="help-text">Backups use the archive folder you selected in Docker or Unraid. To change it, edit your container settings and keep your existing archives and configuration.</p></section>')
+
+
+def _notifications(config, busy, form):
+    enabled = config.get('email', {}).get('enabled', False)
+    content = '<section class="card"><h2>Notifications</h2>'
+    if not enabled:
+        content += '<p class="notice">Email delivery is off. You can save preferences now, then <a href="/settings/email">set up email delivery</a>.</p>'
+    choices = ''.join(f'<option value="{value}"{" selected" if reporting.mode(config) == value else ""}>{label}</option>' for value, label in
+                      (('issues_only', 'No reports'), ('every_success', 'After every successful backup'), ('weekly', 'Weekly'), ('monthly', 'Monthly')))
+    days = ''.join(f'<option value="{day}"{" selected" if config.get("summary_weekday", 0) == day else ""}>{name}</option>' for day, name in enumerate(WEEKDAYS))
+    quiet_days = config.get('no_new_media_days', 0)
+    fields = ('<h3>Problem alerts</h3><p class="help-text">Failed, interrupted and stopped backups are always emailed when delivery is enabled.</p>'
+              '<div class="settings-divider"><h3>Backup reports</h3>'
+              f'<div class="settings-report-fields"><div><label for="notification-mode">Send a report</label><select id="notification-mode" name="notification_mode">{choices}</select></div>'
+              '<div id="summary-weekday"><label for="summary-day">Day of the week</label>'
+              f'<select id="summary-day" name="summary_weekday">{days}</select></div></div>'
+              '<p class="help-text report-monthly">Sent at 00:00 on the first of each month, in ' + esc(config.get('timezone', 'UTC')) + '.</p>'
+              '<p class="help-text report-weekly">Sent at 00:00 on the selected day, in ' + esc(config.get('timezone', 'UTC')) + '.</p>')
+    upcoming = reporting.next_summary(config, dt.datetime.now(dt.timezone.utc))
+    if upcoming and enabled:
+        report_date = dt.datetime.fromisoformat(upcoming).astimezone(ZoneInfo(config.get('timezone', 'UTC'))).strftime('%d %b %Y')
+        fields += '<p class="help-text">Next report: ' + esc(report_date) + ' (saved schedule).</p>'
+    fields += ('</div><div class="settings-divider"><h3>Account activity</h3>'
+               '<input type="hidden" name="activity_preferences" value="1">'
+               f'<label class="check"><input id="activity-enabled" type="checkbox" name="activity_enabled"{" checked" if quiet_days else ""}>Warn if an account has no new photos or videos</label>'
+               '<div class="activity-days">'
+               f'<label for="quiet-days">Days without new media</label><input id="quiet-days" name="no_new_media_days" inputmode="numeric" maxlength="4" value="{esc(quiet_days or 30)}">'
+               '<p class="help-text">Enter 1 to 3650 days. Individual accounts can override this under Accounts.</p></div>'
+               '<p class="help-text">A quiet library may be normal. This warning does not mean a backup failed.</p></div>')
+    return content + form('/settings/notifications', fields, 'Save notification preferences', 'primary', busy) + '</section>'
 
 
 def _email(config, directory, busy, form, format_time):
@@ -40,7 +85,7 @@ def _email(config, directory, busy, form, format_time):
     values = pending or active
     provider_name = lambda settings: 'Resend' if settings.get('provider') == 'resend' else 'SMTP'
     state = 'On' if enabled else ('Not enabled' if pending else 'Off')
-    content = '<section class="card"><div class="settings-header"><h2>Email notifications</h2><span class="badge' + (' verified' if enabled else '') + '">' + state + '</span></div>'
+    content = '<section class="card"><div class="settings-header"><h2>Email delivery</h2><span class="badge' + (' verified' if enabled else '') + '">' + state + '</span></div>'
     if enabled:
         content += '<div class="email-status"><div><strong>' + provider_name(active) + '</strong><p class="help-text wrap">To ' + esc(active.get('to', '')) + '</p></div>'
         if not pending:
@@ -57,50 +102,24 @@ def _email(config, directory, busy, form, format_time):
             content += '<p class="help-text">' + provider_name(pending) + ' will send to ' + esc(pending['to']) + '.' + (' Current email stays on until you enable these settings.' if enabled else '') + '</p>'
             if tested:
                 content += form('/settings/email-activate', '<label class="check"><input type="checkbox" name="confirm" value="received" required>I received the test email.</label>', 'Enable these email settings', 'primary', busy)
-                content += '<details class="settings-extra"><summary>Test email missing?</summary><p class="help-text">Check spam and the recipient address. Provider acceptance does not confirm inbox delivery.</p>' + form('/settings/email-test', '', 'Send another test', disabled=busy) + '</details>'
+                content += '<p class="help-text">Missing the test? Check spam and the recipient address.</p>' + form('/settings/email-test', '', 'Send another test', disabled=busy)
             else:
                 content += form('/settings/email-test', '', 'Send setup test', 'primary', busy)
             content += '</div>'
-    if enabled or pending:
-        editor_label = 'Edit email settings' if pending else 'Change email settings'
-        content += '<details class="email-editor"><summary>' + editor_label + '</summary>' + _provider_form(values, busy, form) + '</details>'
-    else:
-        content += _provider_form(values, busy, form)
-    content += '<div class="settings-divider"><h3>What to send</h3>'
-    if not enabled:
-        content += '<p class="help-text">You can save your preferences now. Emails start after setup is complete.</p>'
-    choices = ''.join(f'<option value="{value}"{" selected" if reporting.mode(config) == value else ""}>{reporting.MODES[value]}</option>' for value in ('issues_only', 'every_success', 'weekly', 'monthly'))
-    days = ''.join(f'<option value="{day}"{" selected" if config.get("summary_weekday", 0) == day else ""}>{name}</option>' for day, name in enumerate(WEEKDAYS))
-    quiet_days = config.get('no_new_media_days', 0)
-    quiet_label = f'After {quiet_days} days' if quiet_days else 'Off'
-    fields = (f'<div class="settings-report-fields"><div><label for="notification-mode">Email me</label><select id="notification-mode" name="notification_mode">{choices}</select></div>'
-              '<div id="summary-weekday"><label for="summary-day">Day</label>'
-              f'<select id="summary-day" name="summary_weekday">{days}</select></div>'
-              f'<div id="summary-time"><label for="summary-at">Report time</label><input id="summary-at" type="time" name="summary_at" required value="{esc(config.get("summary_at", "09:00"))}"></div></div>'
-              '<p class="help-text">Failed, interrupted and stopped backups always send an alert.</p>'
-              '<p class="help-text report-monthly">Sent on the first of each month, in ' + esc(config.get('timezone', 'UTC')) + '.</p>'
-              '<p class="help-text report-weekly">A weekly report for each account, in ' + esc(config.get('timezone', 'UTC')) + '.</p>'
-              f'<details class="settings-extra"><summary>No new media alert <span class="detail-value">{esc(quiet_label)}</span></summary>'
-              f'<label for="quiet-days">Warn after this many days</label><input id="quiet-days" type="number" name="no_new_media_days" required min="0" max="3650" value="{esc(quiet_days)}">'
-              '<p class="help-text">Warn when an account has no new photos or videos. Set 0 to turn this off. Individual accounts can override this under Accounts. A quiet library may be normal; this does not mean a backup failed.</p></details>')
-    content += form('/settings/notifications', fields, 'Save preferences', 'primary', busy)
-    upcoming = reporting.next_summary(config, dt.datetime.now(dt.timezone.utc))
-    if upcoming and enabled:
-        content += '<p class="help-text next-report">Next report: ' + esc(format_time(upcoming, config.get('timezone', 'UTC'))) + '</p>'
-    content += '</div>'
+    content += '<div class="settings-divider"><h3>' + ('Edit connection' if enabled or pending else 'Connection settings') + '</h3>' + _provider_form(values, busy, form) + '</div></section>'
     queued = list(safe_path(directory, 'email-outbox').glob('*.json'))
+    content += '<section class="card"><h2>Delivery status</h2>'
+    content += '<p class="help-text">' + (str(len(queued)) + ' email' + ('s' if len(queued) != 1 else '') + ' waiting to send.' if queued else 'No emails waiting to send.') + '</p>'
     if queued:
-        count = f'{len(queued)} email' + ('s' if len(queued) != 1 else '')
-        content += '<p class="notice email-queue">' + count + ' waiting. ' + esc((describe(directory, queued[0].stem) or 'Delivery status updated; refresh this page').removeprefix('queued for email; ')) + '</p>'
-    content += '<details class="settings-extra"><summary>Delivery details</summary><p class="help-text">Pending emails: ' + str(len(queued)) + '. Unsent emails retry automatically while email is enabled. Keep the app running to send alerts and reports.</p>'
+        content += '<p class="notice email-queue">' + esc(describe(directory, queued[0].stem) or 'Delivery status updated; refresh this page') + '</p>'
     last = reporting.read_state(directory).get('last_delivery')
     if last:
         result = (describe(directory, last['event_id']) if last.get('event_id') else None) or last['result']
         content += '<p class="help-text">Last report: ' + esc(result) + ' · ' + esc(format_time(last['at'], config.get('timezone', 'UTC'))) + '</p>'
-    content += '<p class="help-text">Use an independent monitor to detect an offline app or server.</p></details>'
+    content += '<details class="settings-extra"><summary>How delivery works</summary><p class="help-text">Unsent emails retry automatically while email is enabled. Keep the app running to send alerts and reports. Provider acceptance does not confirm inbox receipt. Use an independent monitor to detect an offline app or server.</p></details></section>'
     if enabled:
-        content += '<details class="settings-extra"><summary>Turn off email</summary>' + form('/settings/email-disable', '<label class="check"><input type="checkbox" name="confirm" value="disable" required>Stop sending emails and keep any queued messages.</label>', 'Turn off email', 'danger', busy) + '</details>'
-    return content + '</section>'
+        content += '<section class="card"><h2>Disable email</h2><p class="help-text">Stops all email alerts and reports. Your settings and queued messages are kept.</p>' + form('/settings/email-disable', '<label class="check"><input type="checkbox" name="confirm" value="disable" required>I want to disable email delivery.</label>', 'Disable email', 'danger', busy) + '</section>'
+    return content
 
 
 def _provider_form(values, busy, form):

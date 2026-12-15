@@ -109,13 +109,77 @@ class GuiControlTests(unittest.TestCase):
         self.assertEqual(self.http('/jobs/start', {'csrf': self.csrf}, headers={'Origin': 'https://evil.invalid'})[0], 403)
         self.assertEqual(self.http('/accounts/add', raw=b'x' * 17000, headers={'Content-Type': 'application/x-www-form-urlencoded'})[0], 413)
         self.assertEqual(self.http('/accounts/add', raw=b'{}', headers={'Content-Type': 'application/json'})[0], 415)
-        for path in ('/', '/accounts', '/settings', '/about'):
+        for path in ('/', '/accounts', '/settings', '/settings/notifications', '/settings/email', '/about'):
             code, page, headers = self.http(path)
             self.assertEqual(code, 200)
             self.assertNotIn('key-john', page)
             self.assertNotIn('dashboard-private', page)
             self.assertIn("form-action 'self'", headers['Content-Security-Policy'])
             self.assertEqual(headers["Referrer-Policy"], "same-origin")
+
+    def test_settings_navigation_separates_tasks_and_saves_return_to_their_page(self):
+        self.web()
+        original = (self.cfg / 'settings.json').read_bytes()
+        forms = {'/settings': '/settings/save', '/settings/notifications': '/settings/notifications',
+                 '/settings/email': '/settings/email-save'}
+        for path, action in forms.items():
+            with self.subTest(path=path):
+                self.assertEqual(self.http(path, auth=False)[0], 303)
+                code, page, _ = self.http(path)
+                self.assertEqual(code, 200)
+                self.assertIn(f'href="{path}" aria-current="page"', page)
+                self.assertIn('href="/settings" class="active"', page)
+                self.assertIn(f'action="{action}"', page)
+                for other in set(forms.values()) - {action}:
+                    self.assertNotIn(f'action="{other}"', page)
+                self.assertNotIn('http-equiv="refresh"', page)
+        self.assertEqual((self.cfg / 'settings.json').read_bytes(), original)
+        self.assertEqual(self.http('/settings/unknown')[0], 404)
+        code, _, headers = self.post('/settings/save', daily_at='04:30', timezone='UTC')
+        self.assertEqual((code, headers['Location']), (303, '/settings?message=saved'))
+        code, _, headers = self.post('/settings/notifications', notification_mode='monthly', summary_weekday='4',
+                                     activity_preferences='1', activity_enabled='on', no_new_media_days='45')
+        self.assertEqual((code, headers['Location']), (303, '/settings/notifications?message=saved'))
+        saved = load_config(self.cfg)
+        self.assertEqual(saved['no_new_media_days'], 45)
+        self.assertEqual(saved['summary_weekday'], 4)
+        self.assertEqual(saved['email'], self.config['email'])
+        self.assertEqual(saved['daily_at'], '04:30')
+        code, page, _ = self.post('/settings/email-save', provider='resend', **{'from': 'invalid', 'to': 'owner@example.com'})
+        self.assertEqual(code, 409)
+        self.assertIn('href="/settings/email" aria-current="page"', page)
+        self.assertNotIn('action="/settings/notifications"', page)
+
+    def test_activity_warning_checkbox_preserves_off_and_validates_enabled_threshold(self):
+        self.web()
+        fields = dict(notification_mode='weekly', summary_weekday='4', activity_preferences='1',
+                      activity_enabled='on', no_new_media_days='30')
+        self.assertEqual(self.post('/settings/notifications', **fields)[0], 303)
+        original = (self.cfg / 'settings.json').read_bytes()
+        for value in ('0', '-1', '3651', '', 'not a number'):
+            code, page, _ = self.post('/settings/notifications', **dict(fields, no_new_media_days=value))
+            self.assertEqual(code, 409)
+            self.assertIn('href="/settings/notifications" aria-current="page"', page)
+            self.assertEqual((self.cfg / 'settings.json').read_bytes(), original)
+        fields.pop('activity_enabled')
+        fields['no_new_media_days'] = 'ignored while off'
+        self.assertEqual(self.post('/settings/notifications', **fields)[0], 303)
+        self.assertEqual(load_config(self.cfg)['no_new_media_days'], 0)
+        self.assertEqual(load_config(self.cfg)['summary_weekday'], 4)
+        page = self.http('/settings/notifications')[1]
+        self.assertIn('id="activity-enabled" type="checkbox" name="activity_enabled">', page)
+        self.assertNotIn('<details', page)
+
+    def test_build_version_appears_on_login_and_below_sign_out_on_all_pages(self):
+        self.web()
+        with patch('ilb.web.__version__', '0.1.0-beta.9<build>'):
+            code, page, _ = self.http('/login', auth=False)
+            self.assertEqual(code, 200)
+            self.assertIn('Version 0.1.0-beta.9&lt;build&gt;', page)
+            self.assertNotIn('Version 0.1.0-beta.9<build>', page)
+            for path in ('/', '/accounts', '/settings', '/settings/notifications', '/settings/email', '/about'):
+                page = self.http(path)[1]
+                self.assertRegex(page, r'Sign out</button></form><p class="app-version">Version 0.1.0-beta.9&lt;build&gt;</p></aside>')
 
     def test_add_disable_and_replace_keys_without_leak_or_identity_change(self):
         with FakeImmich() as source:
@@ -282,20 +346,22 @@ class GuiControlTests(unittest.TestCase):
 
     def test_notification_preferences_and_account_overrides_authenticated_and_locked(self):
         self.config['unraid'] = {'enabled': True}  # Retired metadata cannot gate direct email.
+        self.config.update(summary_at='09:15', notification_started_at='2026-01-01T00:00:00+00:00', summary_weekday=2, notification_mode='monthly')
         self.save()
         self.web()
-        fields = dict(notification_mode='monthly', summary_at='09:15', summary_weekday='2', no_new_media_days='30')
+        fields = dict(notification_mode='monthly', summary_weekday='2', no_new_media_days='30')
         self.assertEqual(self.post('/settings/notifications', **fields)[0], 303)
         saved = load_config(self.cfg)
         self.assertEqual(saved['notification_mode'], 'monthly')
         self.assertEqual(saved['no_new_media_days'], 30)
-        self.assertIn('notification_started_at', saved)
+        self.assertNotIn('summary_at', saved)
+        self.assertEqual(saved['notification_started_at'], '2026-01-01T00:00:00+00:00')
         self.assertEqual(self.post('/settings/save', daily_at='04:30', timezone='UTC')[0], 303)
         self.assertEqual(load_config(self.cfg)['notification_mode'], 'monthly')
         with lock(self.cfg):
             self.assertEqual(self.post('/settings/notifications', **fields)[0], 409)
             self.assertEqual(self.post('/accounts/activity', name='john', days='7')[0], 409)
-            page = self.http('/settings')[1]
+            page = self.http('/settings/email')[1]
             test_form = re.search(r'<form[^>]+action="/settings/test-notification"[^>]*>(.*?)</form>', page, re.S).group(1)
             self.assertNotIn('disabled', test_form)
             self.assertEqual(self.post('/settings/test-notification')[0], 303)
@@ -304,13 +370,15 @@ class GuiControlTests(unittest.TestCase):
         self.assertEqual(self.post('/accounts/activity', name='john', days='')[0], 303)
         self.assertNotIn('no_new_media_days', load_config(self.cfg)['accounts'][0])
         self.assertEqual(self.post('/accounts/activity', name='john', days='-1')[0], 409)
-        fields['summary_at'] = '24:00'
+        fields['summary_weekday'] = '7'
         self.assertEqual(self.post('/settings/notifications', **fields)[0], 409)
-        page = self.http('/settings')[1]
-        self.assertIn('Monthly summary', page)
+        page = self.http('/settings/notifications')[1]
+        self.assertNotIn('name="summary_at"', page)
+        self.assertIn('Sent at 00:00 on the first of each month', page)
+        self.assertIn('<option value="monthly" selected>Monthly</option>', page)
         self.assertNotIn('Unraid host notifications', page)
         self.assertNotIn('Update the Unraid notification helper', page)
-        self.assertIn('Issues only', page)
+        self.assertIn('No reports', page)
         self.assertNotIn('key-john', page)
         self.assertEqual(self.http('/settings/notifications', fields, auth=False)[0], 303)
         self.assertEqual(self.http('/settings/notifications', fields)[0], 403)
@@ -321,9 +389,9 @@ class GuiControlTests(unittest.TestCase):
         enqueue(self.cfg, 'activity warning', 'john: no new originals', 'activity', event_id=ident)
         atomic_json(self.cfg / 'notification-state.json', {'accounts': {}, 'sent': {}, 'attempts': {},
                     'last_delivery': {'kind': 'activity', 'event_id': ident, 'at': '2026-12-13T10:00:00+00:00', 'result': 'queued for email'}})
-        self.assertIn('queued for email', self.http('/settings')[1])
+        self.assertIn('queued for email', self.http('/settings/email')[1])
         accept(self.cfg)
-        page = self.http('/settings')[1]
+        page = self.http('/settings/email')[1]
         self.assertIn('accepted by smtp (email receipt not confirmed)', page)
         self.assertNotIn('Last summary or activity dispatch: queued', page)
 
@@ -340,7 +408,7 @@ class GuiControlTests(unittest.TestCase):
         saved = load_config(self.cfg)
         self.assertEqual(saved['email'], self.config['email'])
         self.assertEqual((self.cfg / saved['email_pending']['password_file']).stat().st_mode & 0o777, 0o600)
-        page = self.http('/settings')[1]
+        page = self.http('/settings/email')[1]
         self.assertNotIn(fields['secret'], page)
         self.assertIn('action="/settings/email-test"', page)
         self.assertNotIn('action="/settings/test-notification"', page)
@@ -356,7 +424,7 @@ class GuiControlTests(unittest.TestCase):
         self.assertEqual(self.post('/settings/email-activate', confirm='received')[0], 303)
         self.assertNotIn('unraid', load_config(self.cfg))
         self.assertTrue(migration_ready(self.cfg))
-        self.assertIn('To owner@example.com', self.http('/settings')[1])
+        self.assertIn('To owner@example.com', self.http('/settings/email')[1])
         self.assertEqual(self.post('/settings/notifications', notification_mode='monthly', summary_at='09:00', summary_weekday='0', no_new_media_days='30')[0], 303)
         self.assertEqual(self.post('/settings/test-notification')[0], 303)
         self.assertFalse(migration_ready(self.cfg))
@@ -380,11 +448,11 @@ class GuiControlTests(unittest.TestCase):
         self.assertEqual(self.post('/settings/test-notification')[0], 303)
         with patch('ilb.notify.transport', return_value='Email delivery failed; check SMTP configuration/connectivity'):
             drain(self.cfg)
-        page = self.http('/settings')[1]
+        page = self.http('/settings/email')[1]
         self.assertIn('Email delivery failed', page)
         self.assertNotIn(fields['secret'], page)
         self.assertEqual(self.post('/settings/email-save', **dict(fields, secret=''))[0], 303)
-        self.assertNotIn(fields['secret'], self.http('/settings')[1])
+        self.assertNotIn(fields['secret'], self.http('/settings/email')[1])
         self.assertEqual(self.post('/settings/email-disable')[0], 409)
         self.assertEqual(self.post('/settings/email-disable', confirm='disable')[0], 303)
         self.assertFalse(load_config(self.cfg)['email']['enabled'])

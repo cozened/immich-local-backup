@@ -88,7 +88,7 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(settings['accounts'][0]['name'], 'John Doe')
                 self.assertEqual(settings['notification_mode'], 'monthly')
                 self.assertEqual(settings['no_new_media_days'], 30)
-                self.assertEqual(settings['summary_at'], '09:00')
+                self.assertNotIn('summary_at', settings)
                 self.assertFalse(settings['email']['enabled'])
                 self.assertIn(f'Dashboard username: {expected[0]}.', output.call_args_list[0].args[0])
 
@@ -98,7 +98,7 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(saved['schedule_enabled'])
         self.assertEqual(saved['notification_mode'], 'monthly')
         self.assertEqual(saved['no_new_media_days'], 30)
-        self.assertEqual(saved['summary_at'], '09:00')
+        self.assertNotIn('summary_at', saved)
         self.assertFalse(saved['email']['enabled'])
         self.assertEqual(saved['accounts'][0]['name'], 'primary')
         self.assertEqual(private_text(self.config / saved['accounts'][0]['key_file']), 'private-api-key')

@@ -11,7 +11,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
-from . import accounts, reporting, email_settings, settings_page
+from . import __version__, accounts, reporting, email_settings, settings_page
 from .auth import Sessions
 from .setup import initialize as initialize_web, dashboard_cookie_namespace
 from .control import job_state, request as request_control
@@ -71,16 +71,16 @@ input[type=checkbox]{width:auto;margin-right:8px}.check{display:flex;align-items
 fieldset{border:1px solid #456068;border-radius:8px;margin:20px 0;padding:14px;max-width:650px}legend{padding:0 8px;color:#d7e5e1}.weekdays{display:flex;flex-wrap:wrap;gap:8px 20px}.weekdays label{margin:4px 0}
 form:has(#frequency option[value="daily"]:checked) #weekly-days{display:none}
 form:not(:has(#notification-mode option[value="weekly"]:checked)) #summary-weekday{display:none}
-form:has(#notification-mode option[value="issues_only"]:checked) #summary-time,form:has(#notification-mode option[value="every_success"]:checked) #summary-time{display:none}
 .settings-page{max-width:940px}.settings-page h2{margin-bottom:12px}.settings-page h3{font-size:16px}.settings-page input,.settings-page select{max-width:none;min-width:0}
+.settings-tabs{display:flex;gap:4px;border-bottom:1px solid #425a60;margin:0 0 24px;flex-wrap:wrap}.settings-tabs a{display:block;margin:0 0 -1px;padding:12px 16px;border:1px solid transparent;border-bottom:3px solid transparent;border-radius:8px 8px 0 0;color:#bdceca;font-size:15px;font-weight:600}.settings-tabs a[aria-current=page]{background:#22372f;color:#c2f5df;border-bottom-color:#a8e9d2}.settings-tabs a:hover{background:#293e44}.settings-tabs a:focus-visible{outline:2px solid #b5edcf;outline-offset:2px}
 .settings-page .help-text{color:#a7bab7;font-size:14px;line-height:1.55;margin:8px 0 16px}.settings-page form>button{margin-top:18px}
 .settings-row{display:grid;grid-template-columns:1fr 1fr;gap:16px}.settings-header,.email-status{display:flex;align-items:center;justify-content:space-between;gap:16px}.settings-header{margin-bottom:16px}.settings-header h2{margin:0}
 .settings-report-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px}.detail-value{color:#a7bab7;font-size:12px;margin-left:8px}
 .settings-page .schedule-switch{margin:0 0 18px}.settings-page .check{align-items:flex-start}.settings-page input[type=checkbox]{flex-shrink:0;margin-top:5px}
-.settings-extra,.email-editor{margin-top:18px}.settings-extra summary,.email-editor summary{font-size:14px}.settings-extra input{max-width:350px}.settings-divider{border-top:1px solid #314147;margin-top:24px;padding-top:24px}
+.settings-extra{margin-top:18px}.settings-extra summary{font-size:14px}.settings-divider{border-top:1px solid #314147;margin-top:24px;padding-top:24px}.activity-days{max-width:350px}form:not(:has(#activity-enabled:checked)) .activity-days{display:none}
 .email-status{margin-bottom:18px}.email-status .help-text{margin:4px 0 0}.email-status form>button{margin:0;white-space:nowrap}.settings-page .next-report{margin:16px 0 0}
 .email-steps{display:flex;gap:24px;padding:0;margin:20px 0;list-style:none;color:#91a8a3;font-size:14px}.email-steps li{display:flex;align-items:center;gap:8px}.email-steps span{display:grid;place-items:center;width:24px;height:24px;border:1px solid #456068;border-radius:50%;font-size:12px}.email-steps [aria-current]{color:#c2f5df}.email-steps [aria-current] span{background:#b5edcf;border-color:#b5edcf;color:#10261b}
-.email-next{border-left:3px solid #a8e9d2;padding:4px 0 4px 18px}.email-next .help-text{margin-bottom:10px}.email-queue{margin:22px 0 0}.settings-storage>summary{font-size:16px;font-weight:650}.settings-storage p{margin-bottom:0;font-size:14px}
+.email-next{border-left:3px solid #a8e9d2;padding:4px 0 4px 18px}.email-next .help-text{margin-bottom:10px}.email-queue{margin:22px 0 0}.settings-storage p{margin-bottom:0;font-size:14px}
 form:has(#email-provider option[value="resend"]:checked) .smtp-fields,form:has(#email-provider option[value="smtp"]:checked) .resend-fields{display:none}
 form:not(:has(#notification-mode option[value="monthly"]:checked)) .report-monthly,form:not(:has(#notification-mode option[value="weekly"]:checked)) .report-weekly{display:none}
 .badge.verified{background:#25473a;color:#b5edcf}.badge.failed,.badge.interrupted{background:#502e34;color:#ffccd2}.badge.running,.badge.paused{background:#41402a;color:#f5e6a5}
@@ -88,8 +88,9 @@ form:not(:has(#notification-mode option[value="monthly"]:checked)) .report-month
 .history{margin-top:12px;padding-top:16px;border-top:1px solid #314147}.history p{margin:6px 0}.pair{display:grid;grid-template-columns:1fr 1fr;gap:20px}.wrap{overflow-wrap:anywhere}
 footer{color:#91a8a3;font-size:13px;margin-top:28px}details summary{cursor:pointer;color:#b5d7cc}dl{margin:8px 0}dt{color:#a7bab7;font-size:13px}dd{margin:4px 0 14px}
 .login-shell{min-height:100vh;display:grid;place-items:center;padding:24px}.login-card{width:100%;max-width:440px;padding:32px}.login-card .brand{margin-bottom:28px}.login-card h1{font-size:26px}.login-card input{max-width:none}.login-card button{width:100%;margin-top:24px}.login-card .muted{margin-bottom:20px}.logout{margin-top:24px}.logout button{padding:8px 12px}
+.app-version{font-size:12px;color:#a7bab7;margin:12px 0 0;overflow-wrap:anywhere}.login-card .app-version{text-align:center}
 @media(max-width:760px){.shell{display:block}aside{padding:18px 20px;border-right:0;border-bottom:1px solid #2b393e}.brand{margin:0 0 12px;font-size:18px}.brand span{display:inline}nav{display:flex;gap:8px}nav a{padding:8px}main{padding:25px 18px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.metric{font-size:22px}.pair{grid-template-columns:1fr}}
-@media(max-width:540px){.settings-row,.settings-row:has(#summary-weekday){grid-template-columns:1fr}.email-steps{gap:14px;font-size:12px}.email-status{align-items:flex-start;flex-direction:column}.settings-page .card{padding:18px}}
+@media(max-width:540px){.settings-row{grid-template-columns:1fr}.settings-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0}.settings-tabs a{display:flex;align-items:center;justify-content:center;padding:12px 6px;font-size:13px;text-align:center}.email-steps{gap:14px;font-size:12px}.email-status{align-items:flex-start;flex-direction:column}.settings-page .card{padding:18px}}
 '''
 
 
@@ -168,7 +169,8 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                     f'{notice}<form method="post" action="/login" autocomplete="on"><input type="hidden" name="csrf" value="{entry["csrf"]}">'
                     '<label for="username">Username</label><input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64" autofocus>'
                     '<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="4096">'
-                    '<button class="primary" type="submit">Sign in</button></form></section></main></body></html>').encode()
+                    '<button class="primary" type="submit">Sign in</button></form>'
+                    f'<p class="app-version">Version {esc(__version__)}</p></section></main></body></html>').encode()
             self.respond(status, 'text/html; charset=utf-8', body, {'Set-Cookie': sessions.cookie(value)})
 
         def login(self, data):
@@ -193,7 +195,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
             if route == '/login':
                 self.render_login()
                 return
-            if route not in ('/', '/accounts', '/settings', '/setup', '/about', '/source.tar.gz', '/license'):
+            if route not in ('/', '/accounts', '/setup', '/about', '/source.tar.gz', '/license', *(path for path, _ in settings_page.TABS)):
                 self.respond(404, 'text/plain', b'Page not found.\n')
                 return
             if not self.authorized():
@@ -235,7 +237,12 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                     f'<button class="{style}" type="submit" {"disabled" if disabled else ""}>{label}</button></form>')
 
         def navigation(self, route):
+            if route.startswith('/settings/'):
+                route = '/settings'
             return ''.join(f'<a href="{path}" class="{"active" if path == route else ""}">{name}</a>' for path, name in (('/', 'Overview'), ('/accounts', 'Accounts'), ('/settings', 'Settings'), ('/about', 'About')))
+
+        def session_controls(self):
+            return self.form('/logout', '', 'Sign out', 'logout') + f'<p class="app-version">Version {esc(__version__)}</p>'
 
         def render_about(self):
             content = ('<section class="card"><h2>How your backup works</h2>'
@@ -261,7 +268,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                        '<a href="/source.tar.gz">Download the source supplied with this image</a>, including the modified archiver and build inputs. '
                        'Your API keys, settings and backed-up photos are excluded.</p></section>')
             body = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>About · Immich Local Backup</title><style>{CSS}</style></head>'
-                    f'<body><div class="shell"><aside><div class="brand">Immich <span>Local Backup</span></div><nav>{self.navigation("/about")}</nav>{self.form("/logout", "", "Sign out", "logout")}</aside>'
+                    f'<body><div class="shell"><aside><div class="brand">Immich <span>Local Backup</span></div><nav>{self.navigation("/about")}</nav>{self.session_controls()}</aside>'
                     '<main><h1>About Immich Local Backup</h1><p class="muted">How your originals reach local storage, and what this backup protects.</p>'
                     f'{content}</main></div></body></html>').encode()
             self.respond(200, 'text/html; charset=utf-8', body)
@@ -275,7 +282,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                       '<p><small>Use user.read, asset.read and asset.download permissions. Your key is stored privately and is never displayed after saving.</small></p>')
             form = self.form('/setup/save', fields, 'Save first account', 'primary')
             body = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Set up · Immich Local Backup</title><style>{CSS}</style></head>'
-                    '<body><div class="shell"><aside><div class="brand">Immich <span>Local Backup</span></div><nav>First-time setup<a href="/about">About</a></nav>' + self.form('/logout', '', 'Sign out', 'logout') + '</aside><main><h1>Connect your photo library</h1>'
+                    '<body><div class="shell"><aside><div class="brand">Immich <span>Local Backup</span></div><nav>First-time setup<a href="/about">About</a></nav>' + self.session_controls() + '</aside><main><h1>Connect your photo library</h1>'
                     '<p class="muted">Save your first account, test its connection, then start your first local backup.</p>'
                     f'{notice}<section class="card"><h2>First account</h2>{form}</section>'
                     '<p class="muted">The backup folder selected in Docker or Unraid must be empty and dedicated to this app. Existing archives require their original configuration. Setup does not download photos; daily scheduling starts disabled.</p>'
@@ -392,11 +399,11 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                 content += '<p class="muted">Disabling an account keeps its key and all existing originals. Removing an account keeps its archives and history. Account changes are unavailable while a backup is active.</p>'
             else:
                 title, subtitle = 'Settings', 'Backup schedule, email and reports.'
-                content = settings_page.render(config, config_dir, schedule_status, busy, self.form, time_text)
+                content = settings_page.render(config, config_dir, schedule_status, busy, self.form, time_text, route)
             refresh_seconds = 5 if busy else (30 if config.get('schedule_enabled', True) and any(a.get('enabled', True) for a in config['accounts']) else None)
             refresh = f'<meta http-equiv="refresh" content="{refresh_seconds};url=/">' if route == '/' and refresh_seconds else ''
             body = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · Immich Local Backup</title><style>{CSS}</style>{refresh}</head>'
-                    f'<body><div class="shell"><aside><div class="brand">Immich <span>Local Backup</span></div><nav>{tabs}</nav>{self.form("/logout", "", "Sign out", "logout")}</aside><main><h1>{esc(title)}</h1><p class="muted">{esc(subtitle)}</p>{notice}{content}'
+                    f'<body><div class="shell"><aside><div class="brand">Immich <span>Local Backup</span></div><nav>{tabs}</nav>{self.session_controls()}</aside><main><h1>{esc(title)}</h1><p class="muted">{esc(subtitle)}</p>{notice}{content}'
                     '<footer>Original-media backup · Keep another copy on separate storage · Trusted LAN or HTTPS access<br>AGPL-3.0-only · <a href="/source.tar.gz">Source code</a> · <a href="/license">License</a></footer></main></div></body></html>').encode()
             self.respond(status, 'text/html; charset=utf-8', body)
 
@@ -405,6 +412,8 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
             if route != '/login' and not self.authorized():
                 return
             location = '/setup' if route.startswith('/setup/') else '/accounts' if route.startswith('/accounts/') else '/settings' if route.startswith('/settings/') else '/'
+            if route.startswith('/settings/') and route != '/settings/save':
+                location = '/settings/notifications' if route == '/settings/notifications' else '/settings/email'
             try:
                 if self.headers.get_content_type() != 'application/x-www-form-urlencoded' or self.headers.get('Transfer-Encoding'):
                     self.respond(415, 'text/plain', b'Use a form submission.\n')
@@ -502,11 +511,19 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                 elif route == '/settings/notifications':
                     with lock(config_dir):
                         config = load_config(config_dir)
-                        old_preferences = (reporting.mode(config), config.get('summary_at', '09:00'), config.get('summary_weekday', 0))
-                        config.update(notification_mode=data.get('notification_mode'), summary_at=data.get('summary_at', '09:00'),
-                                      summary_weekday=int(data.get('summary_weekday', '0')), no_new_media_days=int(data.get('no_new_media_days', '0')))
+                        old_preferences = (reporting.mode(config), config.get('summary_weekday', 0))
+                        activity_enabled = data.get('activity_preferences') != '1' or 'activity_enabled' in data
+                        try:
+                            quiet_days = int(data.get('no_new_media_days', '0')) if activity_enabled else 0
+                        except ValueError:
+                            raise BackupError('Enter 1 to 3650 days for the account activity warning') from None
+                        if data.get('activity_preferences') == '1' and activity_enabled and quiet_days == 0:
+                            raise BackupError('Enter 1 to 3650 days for the account activity warning')
+                        config.update(notification_mode=data.get('notification_mode'),
+                                      summary_weekday=int(data.get('summary_weekday', '0')), no_new_media_days=quiet_days)
+                        config.pop('summary_at', None)  # Retired: calendar reports always use local midnight.
                         reporting.validate(config)
-                        if old_preferences != (reporting.mode(config), config['summary_at'], config['summary_weekday']):
+                        if old_preferences != (reporting.mode(config), config['summary_weekday']):
                             config['notification_started_at'] = dt.datetime.now(dt.timezone.utc).isoformat()
                         atomic_json(config_dir / 'settings.json', config)
                     code = 'saved'

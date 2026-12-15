@@ -5,7 +5,6 @@ import datetime as dt
 import fcntl
 import hashlib
 import json
-import re
 from zoneinfo import ZoneInfo
 
 from .labels import valid_label
@@ -13,7 +12,7 @@ from .storage import BackupError, atomic_json, safe_path
 
 # Applied only when creating settings; never merge into an existing installation.
 INITIAL_SETTINGS = {'notification_mode': 'monthly', 'no_new_media_days': 30,
-                    'summary_at': '09:00', 'summary_weekday': 0}
+                    'summary_weekday': 0}
 
 MODES = {'every_success': 'Every successful backup', 'issues_only': 'Issues only',
          'weekly': 'Weekly summary', 'monthly': 'Monthly summary'}
@@ -37,8 +36,6 @@ def threshold(config, account):
 def validate(config):
     if mode(config) not in MODES:
         raise BackupError('Choose a valid notification frequency')
-    if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', str(config.get('summary_at', '09:00'))):
-        raise BackupError('Choose a valid summary time (HH:MM)')
     weekday = config.get('summary_weekday', 0)
     if type(weekday) is not int or not 0 <= weekday <= 6:
         raise BackupError('Choose a valid summary weekday')
@@ -78,19 +75,12 @@ def period(config, now, started):
         return None
     zone = ZoneInfo(config.get('timezone', 'UTC'))
     local = now.astimezone(zone)
-    hour, minute = map(int, config.get('summary_at', '09:00').split(':'))
     day = local.date()
     if cadence == 'weekly':
         day -= dt.timedelta(days=(day.weekday() - config.get('summary_weekday', 0)) % 7)
-        due = dt.datetime.combine(day, dt.time(hour, minute), zone)
-        if local < due:
-            day -= dt.timedelta(days=7)
         start = day - dt.timedelta(days=7)
     else:
         day = day.replace(day=1)
-        due = dt.datetime.combine(day, dt.time(hour, minute), zone)
-        if local < due:
-            day = (day - dt.timedelta(days=1)).replace(day=1)
         start = (day - dt.timedelta(days=1)).replace(day=1)
     end = dt.datetime.combine(day, dt.time(), zone).astimezone(dt.timezone.utc)
     start = dt.datetime.combine(start, dt.time(), zone).astimezone(dt.timezone.utc)
@@ -104,16 +94,15 @@ def next_summary(config, now):
         return None
     zone = ZoneInfo(config.get('timezone', 'UTC'))
     local = now.astimezone(zone)
-    hour, minute = map(int, config.get('summary_at', '09:00').split(':'))
     day = local.date()
     if mode(config) == 'weekly':
         day += dt.timedelta(days=(config.get('summary_weekday', 0) - day.weekday()) % 7)
     else:
         day = day.replace(day=1)
-    result = dt.datetime.combine(day, dt.time(hour, minute), zone).astimezone(dt.timezone.utc)
+    result = dt.datetime.combine(day, dt.time(), zone).astimezone(dt.timezone.utc)
     if result <= now:
         day = day + dt.timedelta(days=7) if mode(config) == 'weekly' else (day.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
-        result = dt.datetime.combine(day, dt.time(hour, minute), zone).astimezone(dt.timezone.utc)
+        result = dt.datetime.combine(day, dt.time(), zone).astimezone(dt.timezone.utc)
     return result.isoformat()
 
 
@@ -204,10 +193,15 @@ def tick(directory, now=None):
         state = read_state(directory)
         old = json.dumps(state, sort_keys=True)
         current_mode = mode(config)
-        schedule = [current_mode, config.get('summary_at', '09:00'), config.get('summary_weekday', 0),
+        schedule = [current_mode, '00:00', config.get('summary_weekday', 0),
                     config.get('timezone', 'UTC'), config.get('notification_started_at')]
         if state.get('schedule') != schedule:
-            state.update(mode=current_mode, schedule=schedule, mode_started=config.get('notification_started_at', now.isoformat()))
+            previous = state.get('schedule', [])
+            # Retiring the old report-time setting must not discard the current
+            # reporting period or resend an already queued calendar report.
+            time_only = len(previous) == len(schedule) and previous[:1] + previous[2:] == schedule[:1] + schedule[2:]
+            started = state['mode_started'] if time_only and state.get('mode_started') else config.get('notification_started_at', now.isoformat())
+            state.update(mode=current_mode, schedule=schedule, mode_started=started)
         rows = _rows(db)
         cursor = state.get('cursor', '')
         for run_id, started, finished, status, raw in rows:

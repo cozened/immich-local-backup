@@ -44,17 +44,35 @@ class ReportingTests(unittest.TestCase):
 
     def test_calendar_boundaries_month_lengths_weekdays_and_dst(self):
         cfg = dict(self.config)
-        self.assertEqual(reporting.period(cfg, at('2028-03-01T09:00'), at('2028-01-01')), (at('2028-02-01'), at('2028-03-01')))
-        self.assertEqual(reporting.period(cfg, at('2028-03-01T08:59'), at('2028-01-01')), (at('2028-01-01'), at('2028-02-01')))
+        cfg['summary_at'] = '09:00'  # Older saved times cannot delay calendar reports.
+        self.assertEqual(reporting.period(cfg, at('2028-03-01T00:00'), at('2028-01-01')), (at('2028-02-01'), at('2028-03-01')))
+        self.assertEqual(reporting.period(cfg, at('2028-02-29T23:59:59'), at('2028-01-01')), (at('2028-01-01'), at('2028-02-01')))
         cfg.update(notification_mode='weekly', summary_weekday=6, timezone='America/New_York')
         start, end = reporting.period(cfg, at('2026-03-15T13:00'), at('2026-01-01'))
         self.assertEqual((start, end), (at('2026-03-08T05:00'), at('2026-03-15T04:00')))
         self.assertEqual(end-start, dt.timedelta(hours=167))
         self.assertIsNone(reporting.period(cfg, at('2026-03-15T13:00'), end))
-        self.assertEqual(reporting.next_summary(cfg, at('2026-03-15T12:59')), '2026-03-15T13:00:00+00:00')
-        self.assertEqual(reporting.next_summary(cfg, at('2026-03-15T13:00')), '2026-03-22T13:00:00+00:00')
+        self.assertEqual(reporting.next_summary(cfg, at('2026-03-15T03:59:59')), '2026-03-15T04:00:00+00:00')
+        self.assertEqual(reporting.next_summary(cfg, at('2026-03-15T04:00')), '2026-03-22T04:00:00+00:00')
         cfg.update(notification_mode='monthly', timezone='UTC')
-        self.assertEqual(reporting.next_summary(cfg, at('2026-12-31')), '2027-01-01T09:00:00+00:00')
+        self.assertEqual(reporting.next_summary(cfg, at('2026-12-31')), '2027-01-01T00:00:00+00:00')
+
+    def test_retiring_report_time_keeps_observed_period_and_deduplicates(self):
+        self.config['summary_at'] = '09:00'
+        self.save()
+        atomic_json(reporting.state_path(self.root), {
+            'accounts': {}, 'sent': {}, 'attempts': {}, 'mode_started': '2026-01-15T00:00:00+00:00',
+            'schedule': ['monthly', '09:00', 0, 'UTC', None]})
+        self.row('a', '2026-01-20T10:00:00+00:00', added=5)
+        reporting.tick(self.root, at('2026-01-31T23:59:59'))
+        self.assertEqual(self.events(), [])
+        reporting.tick(self.root, at('2026-02-01T00:00'))
+        self.assertEqual(len(self.events()), 1)
+        self.assertIn('5 new originals', self.events()[0][1]['body'])
+        self.assertEqual(reporting.read_state(self.root)['mode_started'], '2026-01-15T00:00:00+00:00')
+        accept(self.root)
+        reporting.tick(self.root, at('2026-02-01T09:00'))
+        self.assertEqual(self.events(), [])
 
     def test_monthly_summary_counts_legacy_partial_failures_and_deduplicates_restart(self):
         reporting.tick(self.root, at('2026-01-15'))
