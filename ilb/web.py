@@ -255,7 +255,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                        '<section class="card"><h2>Powered by PixelUnion’s immich-archiver</h2>'
                        '<p>Downloads use <a href="https://github.com/pixelunioneu/immich-archiver" rel="noreferrer">immich-archiver by PixelUnion</a>. '
                        'This image bundles upstream revision <a href="https://github.com/pixelunioneu/immich-archiver/commit/05d0522d0bf35a2440d624a9735df8edfb4e8a5f" rel="noreferrer"><code>05d0522</code></a> '
-                       'with local changes for safe file paths, download checksum checks and write-error handling.</p>'
+                       'with local changes for account-owned media filtering, safe file paths, download checksum checks and write-error handling.</p>'
                        '<p>Immich Local Backup adds account management, scheduling, backup controls, archive verification, history and notifications around that download engine. The bundled engine is pinned; it is not automatically replaced with the latest upstream version.</p>'
                        '<p class="muted">This is an independent project. No endorsement by Immich or PixelUnion is implied.</p></section>'
                        '<section class="card"><h2>Your files and recovery</h2>'

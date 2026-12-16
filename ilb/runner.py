@@ -151,9 +151,7 @@ def archive_account(config, config_dir, account, engine, run_id):
             "verifying existing originals", force=False, checked_files=n, checked_bytes=b))
     progress.update("listing remote library")
     before = client.inventory(lambda page, count: progress.update(
-        "listing remote library", page=page, listed_assets=count))
-    if any(item.get("ownerId", identity) != identity for item in before.values()):
-        raise BackupError("Inventory included another account's media; unsupported source behavior")
+        "listing remote library", page=page, listed_assets=count), owner_id=identity)
     prior_ids = {r["id"] for r in (previous or {"files": {}})["files"].values()}
     required = sum(max(0, (item.get("exifInfo") or {}).get("fileSizeInByte", 0) or 0)
                    for ident, item in before.items() if ident not in prior_ids)
@@ -168,7 +166,7 @@ def archive_account(config, config_dir, account, engine, run_id):
     run_engine(engine, account, key, destination, config.get("job_timeout_hours", 48) * 3600, progress)
     progress.update("checking remote library after download")
     after = client.inventory(lambda page, count: progress.update(
-        "checking remote library after download", page=page, listed_assets=count))
+        "checking remote library after download", page=page, listed_assets=count), owner_id=identity)
     if signature(before) != signature(after):
         raise BackupError("Source changed during backup; files retained, retry needed for a verified run")
     progress.update("verifying archive checksums")

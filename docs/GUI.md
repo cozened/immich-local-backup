@@ -47,6 +47,8 @@ Existing account entries appear automatically; no reinitialization or re-entry o
 - Removing the last account disables automatic scheduling and leaves the dashboard usable with zero accounts, including after a restart. Add an account again through Accounts or the CLI; re-enable scheduling when ready. A retained archive still enforces its bound server/user identity if the same label is added again. A different spelling that collides only by letter case is refused.
 - Account folder labels and the source server of an established account are fixed; add a separate label for another source. Settings/account mutations are refused while a backup is active.
 
+Partner sharing and showing partner photos in the timeline can stay enabled. Each configured account backs up its own originals, excluding other owners’ timeline entries. Configure each owning account to back up its media. Ownership must be present in the server response; unknown ownership stops the backup rather than silently reducing coverage.
+
 Keys need `user.read`, `asset.read`, and `asset.download`. Adding a key makes no remote request; use Test connection and then a supervised backup.
 
 ## Settings

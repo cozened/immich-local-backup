@@ -49,6 +49,8 @@ class FakeImmich:
         self.repeat_page = False
         self.redirect = False
         self.active_accounts = set()
+        self.omit_owners = False
+        self.extra_assets = {}
         source = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -62,6 +64,12 @@ class FakeImmich:
                 self.send_header("Content-Type", "application/octet-stream" if binary else "application/json")
                 self.end_headers()
                 self.wfile.write(data)
+
+            def asset_response(self, item):
+                value = dict(item)
+                if not source.omit_owners:
+                    value.setdefault('ownerId', uid(self.headers.get('x-api-key', '')))
+                return value
 
             def do_GET(self):
                 source.requests.append(("GET", self.path))
@@ -85,7 +93,9 @@ class FakeImmich:
                 ident = self.path.rsplit("/", 1)[-1]
                 for item in source.items:
                     if item["id"] == ident:
-                        return self.answer(200, item)
+                        return self.answer(200, self.asset_response(item))
+                if ident in source.extra_assets:
+                    return self.answer(200, self.asset_response(source.extra_assets[ident]))
                 return self.answer(404, {})
 
             def do_POST(self):
@@ -96,7 +106,7 @@ class FakeImmich:
                 page = data.get("page", 1)
                 items = source.items[(page-1)*2:page*2]
                 next_page = "1" if source.repeat_page else (str(page+1) if page*2 < len(source.items) else "")
-                self.answer(200, {"assets": {"items": items, "nextPage": next_page, "total": len(source.items)}})
+                self.answer(200, {"assets": {"items": [self.asset_response(item) for item in items], "nextPage": next_page, "total": len(source.items)}})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
@@ -270,6 +280,85 @@ class MVPTests(unittest.TestCase):
             with self.assertRaisesRegex(BackupError, "HTTP 302"):
                 client.identity()
             self.assertNotIn(("GET", "/elsewhere"), source.requests)
+
+    def test_owned_inventory_continues_past_partner_only_pages(self):
+        with FakeImmich() as source:
+            mine = uid('key-john')
+            partner = dict(asset('../partner.jpg', ident='partner'), ownerId=uid('partner'))
+            source.items = [partner, dict(partner, id=uid('partner2')), dict(asset(), ownerId=mine.upper())]
+            client = Client(source.url, 'key-john')
+            progress = []
+            found = client.inventory(lambda page, count: progress.append((page, count)), owner_id=mine)
+            self.assertEqual(set(found), {asset()['id']})
+            self.assertEqual(progress, [(1, 0), (2, 1)])
+            self.assertEqual(source.downloads, 0)
+            source.items = source.items[:2]
+            self.assertEqual(client.inventory(owner_id=mine), {})
+
+    def test_owned_inventory_rejects_unknown_owners_without_running_downloader(self):
+        with FakeImmich() as source:
+            config_dir, config = self.config(source.url)
+            for owner in (None, '', 'not-an-owner-id'):
+                source.items = [dict(asset(), ownerId=owner)]
+                with self.subTest(owner=owner), patch('ilb.runner.run_engine') as engine:
+                    with self.assertRaisesRegex(BackupError, 'did not identify the media owner'):
+                        archive_account(config, config_dir, config['accounts'][0], 'unused', 'bad-owner')
+                    engine.assert_not_called()
+            source.omit_owners = True
+            source.items = [asset()]
+            with self.assertRaisesRegex(BackupError, 'did not identify the media owner'):
+                Client(source.url, 'key-john').inventory(owner_id=uid('key-john'))
+
+    @unittest.skipUnless(os.environ.get('ILB_TEST_ENGINE'), 'Set ILB_TEST_ENGINE')
+    def test_actual_engine_backs_up_only_owned_media_with_partner_timeline_enabled(self):
+        with FakeImmich() as source:
+            owner = uid('key-john')
+            source.items = [dict(item, ownerId=owner) for item in source.items]
+            own_ids = {item['id'] for item in source.items}
+            partner = dict(asset('../partner.jpg', ident='partner'), ownerId=uid('partner'))
+            source.items[:0] = [partner, dict(partner, id=uid('partner2'))]
+            config_dir, config = self.config(source.url)
+            account = config['accounts'][0]
+            result = archive_account(config, config_dir, account, os.environ['ILB_TEST_ENGINE'], 'partners')
+            self.assertEqual((result['status'], result['files'], result['current_assets'], result['added_files']), ('verified', 3, 3, 3))
+            downloaded = {path.split('/')[-2] for method, path in source.requests if path.endswith('/original')}
+            self.assertEqual(downloaded, own_ids)
+            # A change in shared media must not invalidate the owned inventory.
+            from ilb.runner import run_engine as real_engine
+            def download_then_change_partner(*args, **kwargs):
+                real_engine(*args, **kwargs)
+                source.items[0]['updatedAt'] = '2026-12-16T20:00:00Z'
+            with patch('ilb.runner.run_engine', side_effect=download_then_change_partner):
+                repeat = archive_account(config, config_dir, account, os.environ['ILB_TEST_ENGINE'], 'partners-repeat')
+            self.assertEqual((repeat['status'], repeat['added_files']), ('verified', 0))
+            self.assertEqual(source.downloads, 3)
+            def download_then_change_owned(*args, **kwargs):
+                real_engine(*args, **kwargs)
+                source.items[2]['updatedAt'] = '2026-12-16T20:01:00Z'
+            with patch('ilb.runner.run_engine', side_effect=download_then_change_owned):
+                with self.assertRaisesRegex(BackupError, 'Source changed during backup'):
+                    archive_account(config, config_dir, account, os.environ['ILB_TEST_ENGINE'], 'owned-change')
+            latest = Path(config['backup_root']) / account['name'] / '.ilb/latest.json'
+            self.assertEqual(json.loads(latest.read_text())['run'], 'partners-repeat')
+
+    @unittest.skipUnless(os.environ.get('ILB_TEST_ENGINE'), 'Set ILB_TEST_ENGINE')
+    def test_actual_engine_rejects_foreign_live_photo_video_and_keeps_owned_motion(self):
+        with FakeImmich() as source:
+            source.items = source.items[:1]
+            video = dict(asset('motion.mov', b'motion', 'motion'), type='VIDEO', ownerId=uid('partner'))
+            source.items[0]['livePhotoVideoId'] = video['id']
+            source.extra_assets[video['id']] = video
+            source.content[video['id']] = b'motion'
+            config_dir, config = self.config(source.url)
+            account = config['accounts'][0]
+            with self.assertRaisesRegex(BackupError, 'Archiver failed'):
+                archive_account(config, config_dir, account, os.environ['ILB_TEST_ENGINE'], 'foreign-motion')
+            self.assertFalse(any(path.endswith(video['id'] + '/original') for _, path in source.requests))
+            destination = Path(config['backup_root']) / account['name']
+            self.assertFalse((destination / '.ilb/latest.json').exists())
+            video['ownerId'] = uid('key-john')
+            result = archive_account(config, config_dir, account, os.environ['ILB_TEST_ENGINE'], 'owned-motion')
+            self.assertEqual((result['status'], result['files'], result['current_assets']), ('verified', 2, 1))
 
     def test_four_accounts_continue_after_failure(self):
         config_dir, config = self.config("https://example.invalid", ("john", "jane", "alex", "sam"))

@@ -69,7 +69,9 @@ class Client:
             raise BackupError("Invalid account identity response")
         return data["id"]
 
-    def inventory(self, progress=None):
+    def inventory(self, progress=None, *, owner_id=None):
+        if owner_id is not None and not valid_id(owner_id):
+            raise BackupError('Invalid inventory account identity')
         found = {}
         page = 1
         seen = set()
@@ -89,6 +91,14 @@ class Client:
                 for asset in items:
                     if asset.get("isTrashed"):
                         continue
+                    if owner_id is not None:
+                        owner = asset.get('ownerId')
+                        if not valid_id(owner):
+                            raise BackupError('Source did not identify the media owner; cannot verify account coverage')
+                        # Immich metadata search can include partners shown in
+                        # the timeline. Each configured account backs up its own.
+                        if owner.casefold() != owner_id.casefold():
+                            continue
                     if not valid_id(asset.get("id", "")) or not isinstance(asset.get("checksum"), str):
                         raise ValueError()
                     name = asset.get("originalFileName", "")

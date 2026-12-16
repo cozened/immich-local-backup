@@ -137,10 +137,9 @@ index 309bf76..ce321be 100644
 +    return out, nil
  }
 diff --git a/internal/archive/sync.go b/internal/archive/sync.go
-index e926607..f266747 100644
 --- a/internal/archive/sync.go
 +++ b/internal/archive/sync.go
-@@ -2,6 +2,7 @@ package archive
+@@ -2,6 +2,7 @@
  
  import (
  	"context"
@@ -148,7 +147,26 @@ index e926607..f266747 100644
  	"fmt"
  	"io"
  	"path/filepath"
-@@ -274,7 +275,9 @@ func (s *Syncer) downloadOne(ctx context.Context, a *immich.Asset, dir, desiredN
+@@ -159,6 +160,7 @@
+ 	}
+ 
+ 	err := s.Source.SearchAssets(ctx, immich.SearchMetadataQuery{
++		PersonalOwn: true,
+ 		WithDeleted: false,
+ 		IsArchived:  nil,
+ 		WithExif:    true,
+@@ -232,6 +234,10 @@
+ 			report(Event{AssetID: a.LivePhotoVideoID, Filename: a.OriginalFileName, Action: ActionFailed, Err: fmt.Errorf("fetching live-photo video for %s: %w", a.ID, err)})
+ 			return
+ 		}
++		if a.OwnerID != "" && !strings.EqualFold(video.OwnerID, a.OwnerID) {
++			report(Event{AssetID: a.LivePhotoVideoID, Action: ActionFailed, Err: fmt.Errorf("live-photo video owner differs from still owner")})
++			return
++		}
+ 		ext := filepath.Ext(video.OriginalFileName)
+ 		base := strings.TrimSuffix(a.OriginalFileName, filepath.Ext(a.OriginalFileName))
+ 		s.downloadOne(ctx, video, dir, base+ext, report)
+@@ -274,7 +280,9 @@
  		return
  	}
  
@@ -160,10 +178,17 @@ index e926607..f266747 100644
  		return
  	}
 diff --git a/internal/immich/client.go b/internal/immich/client.go
-index cf46c5e..1406dda 100644
 --- a/internal/immich/client.go
 +++ b/internal/immich/client.go
-@@ -46,8 +46,8 @@ func NewClient(baseURL, apiKey string) *Client {
+@@ -8,6 +8,7 @@
+ 	"fmt"
+ 	"io"
+ 	"net/http"
++	"regexp"
+ 	"strconv"
+ 	"strings"
+ 	"time"
+@@ -46,8 +47,8 @@
  	return &Client{
  		BaseURL:             strings.TrimRight(baseURL, "/"),
  		APIKey:              apiKey,
@@ -174,3 +199,41 @@ index cf46c5e..1406dda 100644
  		DownloadIdleTimeout: 60 * time.Second,
  		Retries:             3,
  		RetryDelay:          2 * time.Second,
+@@ -243,9 +244,22 @@
+ 
+ const searchPageSize = 1000
+ 
++var ownerIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
++
+ // SearchAssets streams all assets matching the query across every page,
+ // invoking fn for each one. Iteration stops early if fn returns an error.
+ func (c *Client) SearchAssets(ctx context.Context, query SearchMetadataQuery, fn func(*Asset) error) error {
++	var ownerID string
++	if query.PersonalOwn {
++		var user struct { ID string `json:"id"` }
++		if err := c.doJSON(ctx, http.MethodGet, "/users/me", nil, &user); err != nil {
++			return fmt.Errorf("identifying asset owner: %w", err)
++		}
++		if !ownerIDPattern.MatchString(user.ID) {
++			return fmt.Errorf("invalid account identity for personal library")
++		}
++		ownerID = user.ID
++	}
+ 	query.Size = searchPageSize
+ 	page := 1
+ 	for {
+@@ -255,6 +269,14 @@
+ 			return fmt.Errorf("searching metadata (page %d): %w", page, err)
+ 		}
+ 		for _, a := range resp.Assets.Items {
++			if query.PersonalOwn && !a.IsTrashed {
++				if !ownerIDPattern.MatchString(a.OwnerID) {
++					return fmt.Errorf("missing or invalid media owner in personal library")
++				}
++				if !strings.EqualFold(a.OwnerID, ownerID) {
++					continue
++				}
++			}
+ 			if err := fn(a); err != nil {
+ 				return err
+ 			}
