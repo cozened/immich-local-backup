@@ -2,5 +2,5 @@
 <CommunityApplications>
   <Profile>Immich Local Backup beta: verified local archives of remote Immich originals.</Profile>
   <WebPage>https://github.com/cozened/immich-local-backup</WebPage>
-  <Icon>https://raw.githubusercontent.com/cozened/immich-local-backup/main/packaging/icon.svg</Icon>
+  <Icon>https://raw.githubusercontent.com/cozened/immich-local-backup/main/packaging/icon.png</Icon>
 </CommunityApplications>

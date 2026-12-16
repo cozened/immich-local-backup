@@ -31,9 +31,21 @@ There is no need to initialize again, move media, or create another container. E
 
 The user confirmed that switching the existing Unraid pilot to the registry image preserved history and completed a Verified backup with its success notification. The user also confirmed a separate fresh installation through the Unraid Docker UI completed a Verified backup. Retain your old image and settings until your own supervised upgrade check passes.
 
+## Application icon
+
+The template and Community Apps profile use the project's 256×256 PNG logo. The SVG remains the editable source; Unraid uses the PNG for compatibility.
+
+For an existing container that still shows a question mark, wait until no backup is active, then open **Docker → immich-local-backup → Edit**, switch to **Advanced View**, and set **Icon URL** to:
+
+```text
+https://raw.githubusercontent.com/cozened/immich-local-backup/main/packaging/icon.png
+```
+
+Click **Apply** and refresh the Docker page. This uses the normal Unraid container settings, without host helpers or custom files. No new application image is required just to change the icon. New installations use this URL automatically through the template.
+
 ## Notifications and updates
 
-From beta.6, configure Resend or SMTP in **Settings → Email notifications**, send its setup test, confirm receipt and activate. Delivery and retries run inside the container; new users need no host helper or cron entries. The private pilot used a now-retired host integration. Its [one-time cleanup](EMAIL.md#remove-an-existing-unraid-host-helper) is only for that installation; do not install a notification helper.
+From beta.6, configure Resend or SMTP in **Settings → Email delivery**, send its setup test, confirm receipt and activate. Delivery and retries run inside the container; new users need no host helper or cron entries. The private pilot used a now-retired host integration. Its [one-time cleanup](EMAIL.md#remove-an-existing-unraid-host-helper) is only for that installation; do not install a notification helper.
 
 The `:beta` tag receives subsequent tested beta releases. Apply updates when no backup is active. The app has no Docker socket and does not update itself. For fixed-version deployment, use a versioned tag such as `:0.1.0-beta.3` instead. Preserve both configuration and archives before upgrades. Use the WebUI on a trusted LAN or through an HTTPS reverse proxy.
 

@@ -28,6 +28,10 @@ class ReleaseTests(unittest.TestCase):
             template = ET.parse(source / 'packaging/unraid-native.xml').getroot()
             self.assertEqual(template.findtext('Repository'), 'ghcr.io/cozened/immich-local-backup:beta')
             self.assertEqual(template.findtext('TemplateURL'), 'https://raw.githubusercontent.com/cozened/immich-local-backup/main/packaging/unraid-native.xml')
+            icon = 'https://raw.githubusercontent.com/cozened/immich-local-backup/main/packaging/icon.png'
+            self.assertEqual(template.findtext('Icon'), icon)
+            self.assertEqual(ET.parse(source / 'ca_profile.xml').getroot().findtext('Icon'), icon)
+            self.assertTrue((source / 'packaging/icon.png').read_bytes().startswith(b'\x89PNG\r\n\x1a\n'))
             commands = []
             release.verify(output / 'release.json', execute=lambda command, check: commands.append(command))
             self.assertTrue(any('unittest' in c for c in commands))
@@ -48,6 +52,9 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue(root.findtext('TemplateURL').startswith('https://raw.githubusercontent.com/test-maintainer/'))
             profile = ET.parse(output / 'unraid-templates/ca_profile.xml').getroot()
             self.assertTrue(profile.findtext('Profile').strip())
+            self.assertEqual(root.findtext('Icon'), 'https://raw.githubusercontent.com/test-maintainer/immich-local-backup-unraid/main/icon.png')
+            self.assertEqual(profile.findtext('Icon'), root.findtext('Icon'))
+            self.assertEqual((output / 'unraid-templates/icon.png').read_bytes(), (source / 'packaging/icon.png').read_bytes())
             fields = {n.get('Target'): n for n in root.findall('Config')}
             self.assertEqual(fields['ILB_ADMIN_PASSWORD'].get('Mask'), 'true')
             self.assertEqual(fields['ILB_ADMIN_USERNAME'].get('Mask'), 'false')

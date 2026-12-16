@@ -21,6 +21,6 @@
   <Support>https://github.com/cozened/immich-local-backup/issues</Support>
   <License>https://github.com/cozened/immich-local-backup/blob/main/LICENSE</License>
   <Registry>https://ghcr.io</Registry>
-  <Icon>https://raw.githubusercontent.com/cozened/immich-local-backup/main/packaging/icon.svg</Icon>
+  <Icon>https://raw.githubusercontent.com/cozened/immich-local-backup/main/packaging/icon.png</Icon>
   <TemplateURL>https://raw.githubusercontent.com/cozened/immich-local-backup/main/packaging/unraid-native.xml</TemplateURL>
 </Container>
