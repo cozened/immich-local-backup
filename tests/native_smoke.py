@@ -129,6 +129,13 @@ print('Application UID/GID, zero effective capabilities, private keys and disabl
         csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
         assert request('/logout', {'csrf': csrf})[0] == 303
         assert request('/')[0] == 303
+        code, page, _ = request('/login')
+        csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
+        code, _, headers = request('/login', {'username': username, 'password': password, 'csrf': csrf, 'remember': '1'})
+        assert code == 303 and 'Max-Age=2592000' in headers['Set-Cookie']
+        remembered_cookie = cookie
+        print(docker('exec', '--user', '99:100', name, 'python', '-c',
+                     "import json,pathlib; p=pathlib.Path('/config/dashboard-sessions.json'); assert p.stat().st_mode & 0o777 == 0o600; s=json.loads(p.read_text()); assert len(s['sessions'])==1; print('Remembered session saved privately')"))
         docker('stop', '--time', '8', name)
         code = int(docker('inspect', '--format', '{{.State.ExitCode}}', name))
         assert code == 130, f'Expected graceful SIGTERM handling, got exit {code}'
@@ -142,13 +149,12 @@ print('Application UID/GID, zero effective capabilities, private keys and disabl
             except (OSError, urllib.error.URLError): pass
             if time.monotonic() > deadline: raise AssertionError('Empty-account service failed to restart')
             time.sleep(.1)
-        code, page, _ = request('/login')
-        csrf = re.search('name="csrf" value="([^"]+)"', page).group(1)
-        assert request('/login', {'username': username, 'password': password, 'csrf': csrf})[0] == 303
+        assert cookie == remembered_cookie
+        assert request('/login')[0] == 303
         assert 'No accounts configured' in request('/accounts')[1]
         docker('stop', '--time', '8', name)
         assert int(docker('inspect', '--format', '{{.State.ExitCode}}', name)) == 130
-        print('Native template setup, authentication, last-account removal, empty-account restart and init-forwarded shutdown passed; no remote API request made')
+        print('Native template setup, authentication, last-account removal, remembered login across restart and init-forwarded shutdown passed; no remote API request made')
     finally:
         if started:
             docker('rm', '-f', name)

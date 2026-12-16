@@ -8,7 +8,9 @@ New and updated credentials are kept together in private mode-600 `dashboard-aut
 
 From r9, use the Sign in page. Standard `username` and `current-password` autocomplete fields support browser/password-manager autofill, using the same saved login as before. HTTP Basic popups are no longer used. Sign out revokes the current browser session and does not stop a backup.
 
-Sessions expire after 30 minutes without an authenticated request, 12 hours total, or a service restart. Sign in again with your saved credentials. Session values contain no password or API key and are not saved to disk.
+Select **Keep me signed in for 30 days** on the Sign in page to stay signed in on that browser across container restarts and updates. This is optional and unchecked by default. Remembered sessions expire 30 days after sign-in, without an idle timeout or automatic extension. Sign out revokes that browser's session immediately, including after a restart. Changing either dashboard credential through the container settings revokes all remembered sessions when the service restarts. Existing short sessions are not automatically extended; sign in again and select the checkbox.
+
+Without the checkbox, sessions expire after 30 minutes without an authenticated request, 12 hours total, or a service restart. Cookies contain random tokens, never your password or API keys. Only hashes of remembered tokens, their expiry information and CSRF state are saved in private mode-600 `dashboard-sessions.json` in the existing configuration volume. Anonymous and short sessions remain in memory. No additional volume or host helper is needed.
 
 Cookies are HttpOnly, SameSite=Strict and limited to the app host/path. For an HTTPS reverse proxy, set `ILB_COOKIE_SECURE=true` (Unraid: **HTTPS cookies**) so cookies are sent only over HTTPS. Leave it false for direct HTTP on your LAN; enabling it there prevents login. Proxy request headers cannot change this setting.
 
@@ -16,7 +18,7 @@ Cookies are HttpOnly, SameSite=Strict and limited to the app host/path. For an H
 
 Malformed server addresses, invalid IPv6 syntax and invalid ports show an error without saving setup or ending the login session. Use the full server address, for example `https://x.pixelunion.eu`. Missing a domain suffix can still produce a syntactically valid address; setup saves locally without a remote request, and **Test connection** reports unreachable servers while keeping the account and session. Local hostnames, HTTP, custom ports and IPv6 remain supported.
 
-From `0.1.0-beta.2`, each installation has a stable private cookie namespace in `dashboard-cookie.json`. This prevents a test dashboard on another port of the same host from replacing the main dashboard's cookie. Session values remain in memory and expire on restart. When still using `0.1.0-beta.1`, use a private browser window for a second installation until updating.
+From `0.1.0-beta.2`, each installation has a stable private cookie namespace in `dashboard-cookie.json`. This prevents a test dashboard on another port of the same host from replacing the main dashboard's cookie. Remembered sessions also remain bound to that installation. When still using `0.1.0-beta.1`, use a private browser window for a second installation until updating.
 
 ## Overview
 

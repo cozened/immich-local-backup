@@ -97,7 +97,7 @@ footer{color:#91a8a3;font-size:13px;margin-top:28px}details summary{cursor:point
 
 def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiver', source_dir='/usr/share/immich-local-backup', backup_root='/backups', username='admin', secure_cookies=False):
     config_dir = Path(config_dir)
-    sessions = Sessions(username, token, secure=secure_cookies, namespace=dashboard_cookie_namespace(config_dir))
+    sessions = Sessions(username, token, secure=secure_cookies, namespace=dashboard_cookie_namespace(config_dir), directory=config_dir)
     worker_lock = threading.Lock()
     workers = []
     closing = threading.Event()
@@ -170,6 +170,7 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                     f'{notice}<form method="post" action="/login" autocomplete="on"><input type="hidden" name="csrf" value="{entry["csrf"]}">'
                     '<label for="username">Username</label><input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64" autofocus>'
                     '<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="4096">'
+                    '<label class="check" for="remember"><input id="remember" name="remember" type="checkbox" value="1">Keep me signed in for 30 days</label>'
                     '<button class="primary" type="submit">Sign in</button></form>'
                     f'<p class="app-version">Version {esc(__version__)}</p></section></main></body></html>').encode()
             self.respond(status, 'text/html; charset=utf-8', body, {'Set-Cookie': sessions.cookie(value)})
@@ -185,8 +186,9 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                 message = 'Too many attempts. Wait a minute and try again.' if result == 'limited' else 'Username or password is incorrect.'
                 self.render_login(message, 429 if result == 'limited' else 401)
                 return
-            value, _ = sessions.issue(authenticated=True, previous=previous)
-            self.respond(303, 'text/plain', b'', {'Location': '/', 'Set-Cookie': sessions.cookie(value)})
+            remember = data.get('remember') == '1'
+            value, _ = sessions.issue(authenticated=True, previous=previous, remember=remember)
+            self.respond(303, 'text/plain', b'', {'Location': '/', 'Set-Cookie': sessions.cookie(value, remember=remember)})
 
         def do_GET(self):
             if self.path == '/healthz':

@@ -77,7 +77,7 @@ def dashboard_credentials(directory, on_default=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not (directory / 'settings.json').exists():
-        allowed = {'dashboard-token', 'dashboard-auth.json', 'dashboard-auth.lock', 'dashboard-cookie.json', 'run.lock', 'keys', 'setup-pending.json', 'history.sqlite', 'history.sqlite-wal', 'history.sqlite-shm'}
+        allowed = {'dashboard-token', 'dashboard-auth.json', 'dashboard-auth.lock', 'dashboard-cookie.json', 'dashboard-sessions.json', 'run.lock', 'keys', 'setup-pending.json', 'history.sqlite', 'history.sqlite-wal', 'history.sqlite-shm'}
         if any(p.name not in allowed for p in directory.iterdir()):
             raise BackupError('Configuration folder contains other data; choose an empty dedicated application folder')
     username_override = os.environ.pop('ILB_ADMIN_USERNAME', '')

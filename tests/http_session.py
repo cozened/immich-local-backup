@@ -24,11 +24,14 @@ def request(base, path, data=None, headers=None):
         return response.status, response.read().decode(), response.headers
 
 
-def sign_in(base, username, password):
+def sign_in(base, username, password, remember=False):
     _, page, headers = request(base, '/login')
     cookie = headers['Set-Cookie'].split(';', 1)[0]
     csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
-    status, page, headers = request(base, '/login', {'username': username, 'password': password, 'csrf': csrf}, {'Cookie': cookie, 'Origin': base})
+    values = {'username': username, 'password': password, 'csrf': csrf}
+    if remember:
+        values['remember'] = '1'
+    status, page, headers = request(base, '/login', values, {'Cookie': cookie, 'Origin': base})
     return status, page, headers, headers.get('Set-Cookie', cookie).split(';', 1)[0]
 
 
