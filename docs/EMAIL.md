@@ -19,6 +19,8 @@ On the separate **Settings → Notifications** tab, choose **No reports**, **Aft
 
 ### Recovery after a backup failure
 
+Changing-library errors first use the app's automatic account retries: three attempts total, with one-minute and five-minute waits. No failure message is sent for an intermediate source change. If retries are exhausted, the run fails normally and sends its failure alert. This automatic retry does not apply to authentication, storage, ownership or corruption errors.
+
 When email delivery is enabled, the first fully verified backup after a failed or interrupted run sends **Backup recovered** immediately, independently of No reports, Weekly or Monthly. The email includes the first problem time, recovery time and each account's newly verified originals and size. Multiple failures remain one unresolved episode until every enabled account in a run verifies. The recovery email replaces that run's ordinary success email when After every successful backup is selected; later successful runs follow the saved report preference again.
 
 An intentionally stopped backup does not open a recovery episode. Stopping a later retry also does not erase an existing failure. A subsequent failure after recovery opens a new episode. Updating does not resend old recoveries; an existing unresolved failure can be closed by the next fully verified run.

@@ -34,6 +34,10 @@ Pause, resume and stop also control jobs started by the daily scheduler or CLI, 
 
 A paused job still holds the run lock. Configuration changes and upgrades stay blocked until it completes or is stopped. Stopping the service requests a clean stop for GUI-started jobs and allows up to 75 seconds for their worker to finish; forced container/host termination can leave a run interrupted. The next new backup rechecks retained data.
 
+If the library changes between inventories, or a changing listing repeats an asset, the app automatically retries that account within the same run. It allows three attempts total, waiting one minute before the second and five minutes before the third. Retained downloads are reused where valid, and each attempt repeats the normal identity, inventory and checksum checks. The dashboard shows the pending retry and records successful automatic retries in Recent backups. Pause/Stop work during the wait, and paused time does not consume the delay. Configuration stays locked throughout the run. Successful accounts are not repeated because a later account needs a retry.
+
+A temporary source change does not send a failure email while retries remain. If the account still cannot verify after three attempts, it is marked failed, the remaining accounts are processed and the normal failure alert is sent. The next scheduled backup can try again; there is no endless retry loop or separate retry schedule. Authentication, ownership, storage and corruption errors do not use this account retry mechanism. Existing network/API and downloader retries are unchanged. A successful automatic retry can close an earlier failed run and trigger the recovery email; a transient retry within an otherwise healthy run does not create a failure/recovery email pair.
+
 ## Accounts
 
 Fresh setup shows `https://x.pixelunion.eu` as an example only; enter your own server URL. When adding another account, the form starts with your existing configured server URL.

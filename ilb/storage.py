@@ -15,6 +15,10 @@ class BackupError(Exception):
     pass
 
 
+class SourceChanged(BackupError):
+    """A changing library prevented a consistent inventory; safe to retry."""
+
+
 def safe_path(root, relative):
     root = Path(root).absolute()
     relative = Path(relative)

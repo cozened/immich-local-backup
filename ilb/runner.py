@@ -20,7 +20,10 @@ from .progress import Progress, local_counts
 from .control import CURRENT, Controller, BackupStopped, checkpoint
 from .notify import send
 from . import recovery, reporting
-from .storage import BackupError, archive_directory, atomic_json, private_text, safe_path, verify_archive, reconcile_incomplete
+from .storage import BackupError, SourceChanged, archive_directory, atomic_json, private_text, safe_path, verify_archive, reconcile_incomplete
+
+
+SOURCE_RETRY_DELAYS = (60, 300)
 
 
 def utcnow():
@@ -169,7 +172,7 @@ def archive_account(config, config_dir, account, engine, run_id):
     after = client.inventory(lambda page, count: progress.update(
         "checking remote library after download", page=page, listed_assets=count), owner_id=identity)
     if signature(before) != signature(after):
-        raise BackupError("Source changed during backup; files retained, retry needed for a verified run")
+        raise SourceChanged("Source changed during backup; files retained, retry needed for a verified run")
     progress.update("verifying archive checksums")
     manifest = verify_archive(destination, after, previous, lambda n, b: progress.update(
         "verifying archive checksums", force=False, checked_files=n, checked_bytes=b))
@@ -182,6 +185,40 @@ def archive_account(config, config_dir, account, engine, run_id):
     return {"account": name, "status": "verified", "files": manifest["verified_files"],
             "added_files": len(added), "added_bytes": sum(r["bytes"] for r in added.values()),
             "bytes": manifest["verified_bytes"], "current_assets": manifest["current_assets"], **recovery}
+
+
+def wait_source_retry(seconds):
+    """Wait cooperatively; paused time does not consume the retry delay."""
+    remaining = seconds
+    while remaining > 0:
+        checkpoint()
+        started = time.monotonic()
+        time.sleep(min(0.25, remaining))
+        remaining -= max(0, time.monotonic() - started)
+    checkpoint()
+
+
+def archive_with_retries(config, config_dir, account, engine, run_id):
+    maximum = len(SOURCE_RETRY_DELAYS) + 1
+    for attempt in range(1, maximum + 1):
+        checkpoint()
+        try:
+            result = archive_account(config, config_dir, account, engine, run_id)
+            if attempt > 1:
+                result['source_retries'] = attempt - 1
+            return result
+        except SourceChanged:
+            if attempt == maximum:
+                raise SourceChanged(f'Source kept changing after {maximum} attempts; files retained. '
+                                    'Automatic retries exhausted; retry later or let the next scheduled backup try again.') from None
+            delay = SOURCE_RETRY_DELAYS[attempt - 1]
+            progress = Progress(config_dir, run_id, account['name'])
+            current = CURRENT.get()
+            if current:
+                current.progress = progress
+            progress.update('source changed; retrying automatically', retry_attempt=attempt + 1,
+                            max_attempts=maximum, retry_delay_seconds=delay)
+            wait_source_retry(delay)
 
 
 def run(config_dir, engine, acquired_lock=None):
@@ -203,7 +240,7 @@ def run(config_dir, engine, acquired_lock=None):
         try:
             for account in accounts:
                 try:
-                    result = archive_account(config, config_dir, account, engine, run_id)
+                    result = archive_with_retries(config, config_dir, account, engine, run_id)
                 except BackupStopped:
                     raise
                 except BackupError as exc:

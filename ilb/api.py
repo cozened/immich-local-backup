@@ -6,7 +6,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from .control import checkpoint
-from .storage import BackupError
+from .storage import BackupError, SourceChanged
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -105,7 +105,7 @@ class Client:
                     if not name or name.startswith(".") or "/" in name or "\\" in name or name.endswith((".part", ".json")):
                         raise BackupError("Source contains an unsafe/reserved filename")
                     if asset["id"] in found:
-                        raise BackupError("Source repeated an asset during inventory; retry after activity settles")
+                        raise SourceChanged("Source repeated an asset during inventory; retry after activity settles")
                     found[asset["id"]] = asset
                 if progress:
                     progress(page, len(found))

@@ -414,6 +414,47 @@ class MVPTests(unittest.TestCase):
             thread.join()
 
     @unittest.skipUnless(os.environ.get("ILB_TEST_ENGINE"), "Set ILB_TEST_ENGINE to the patched archiver binary")
+    def test_actual_engine_automatically_retries_source_changes_and_preserves_last_verified_manifest(self):
+        with FakeImmich() as source:
+            directory, config = self.config(source.url)
+            engine = os.environ['ILB_TEST_ENGINE']
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(run(directory, engine))
+            from ilb.runner import run_engine as real_engine
+            calls = 0
+            extra = asset('arrived-during-backup.png', PHOTO + b'new', 'arrived-during-backup')
+            def download_then_add(*args, **kwargs):
+                nonlocal calls
+                real_engine(*args, **kwargs)
+                calls += 1
+                if calls == 1:
+                    source.items.append(extra)
+                    source.content[extra['id']] = PHOTO + b'new'
+            with patch('ilb.runner.run_engine', side_effect=download_then_add), patch('ilb.runner.wait_source_retry') as waiting, contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(run(directory, engine))
+            waiting.assert_called_once_with(60)
+            self.assertEqual((calls, source.downloads), (2, 4))
+            with contextlib.closing(database(directory)) as db:
+                rows = db.execute('SELECT id,status,summary FROM runs ORDER BY rowid').fetchall()
+            result = json.loads(rows[-1][2])[0]
+            self.assertEqual((result['source_retries'], result['files'], result['added_files']), (1, 4, 1))
+            latest = Path(config['backup_root']) / 'john/.ilb/latest.json'
+            saved = latest.read_bytes()
+            calls = 0
+            def download_then_keep_changing(*args, **kwargs):
+                nonlocal calls
+                real_engine(*args, **kwargs)
+                calls += 1
+                source.items[0]['updatedAt'] = f'2026-12-17T01:00:0{calls}Z'
+            with patch('ilb.runner.run_engine', side_effect=download_then_keep_changing), patch('ilb.runner.wait_source_retry'), contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(run(directory, engine))
+            self.assertEqual((calls, source.downloads), (3, 4))
+            self.assertEqual(latest.read_bytes(), saved)
+            manifest = json.loads(saved)
+            for relative, record in manifest['files'].items():
+                self.assertEqual(hashes(latest.parent.parent / relative)[1], record['sha256'])
+
+    @unittest.skipUnless(os.environ.get("ILB_TEST_ENGINE"), "Set ILB_TEST_ENGINE to the patched archiver binary")
     def test_actual_engine_incremental_collision_deleted_media_and_portability(self):
         with FakeImmich() as source:
             config_dir, config = self.config(source.url)

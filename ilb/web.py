@@ -343,6 +343,8 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                 content += f'<section class="card"><div class="row"><h2>Backup controls</h2><div class="buttons">{controls}</div></div><p class="muted">Pause suspends local backup work. Stop keeps downloaded files; the run will remain incomplete.</p>'
                 if progress:
                     content += f'<h3>{esc(progress.get("account", ""))} · {esc(progress.get("stage", "Working").title())}</h3><p><small>Last update: {esc(time_text(progress.get("updated_at", ""), zone))}</small></p>'
+                    if 'retry_attempt' in progress:
+                        content += f'<p>Waiting {esc(progress["retry_delay_seconds"])} seconds before automatic attempt {esc(progress["retry_attempt"])} of {esc(progress["max_attempts"])}. Downloads are retained. Pause and Stop remain available.</p>'
                     stats = []
                     for key, label in (('listed_assets', 'Assets listed'), ('local_files', 'Originals on disk'), ('partial_files', 'Downloads in progress'), ('checked_files', 'File checks completed'), ('verified_files', 'Verified originals')):
                         if key in progress:
@@ -356,6 +358,9 @@ def make_server(config_dir, token, address, engine='/usr/local/bin/immich-archiv
                     content += f'<div class="history"><div class="row"><strong>{esc(time_text(started, zone))}</strong><span class="badge {esc(outcome)}">{esc(outcome.title())}</span></div>'
                     for result in json.loads(summary):
                         detail = result.get('error') or (f'{result.get("files", 0):,} originals · {byte_size(result.get("bytes", 0))}' if result['status'] == 'verified' else result['status'])
+                        if result.get('source_retries'):
+                            retries = result['source_retries']
+                            detail += f' · {retries} automatic {"retry" if retries == 1 else "retries"}'
                         content += f'<p class="wrap">{esc(result["account"])}: {esc(detail)}</p>'
                     content += f'<p><small>{esc(notification)} · {"Finished " + esc(time_text(finished, zone)) if finished else "Not finished"}</small></p></div>'
                 content += ('<p>No backups yet. Add an account, then start your first backup.</p>' if not rows else '') + '</section>'
