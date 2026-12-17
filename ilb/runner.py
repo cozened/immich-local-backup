@@ -19,7 +19,7 @@ from .schedule import due, validate_schedule
 from .progress import Progress, local_counts
 from .control import CURRENT, Controller, BackupStopped, checkpoint
 from .notify import send
-from . import reporting
+from . import recovery, reporting
 from .storage import BackupError, archive_directory, atomic_json, private_text, safe_path, verify_archive, reconcile_incomplete
 
 
@@ -47,6 +47,7 @@ def database(directory):
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA synchronous=FULL")
     db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, started TEXT, finished TEXT, status TEXT, summary TEXT, notification TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS recoveries (run_id TEXT PRIMARY KEY, details TEXT NOT NULL, attempted_at TEXT, queued_at TEXT)")
     db.commit()
     return db
 
@@ -229,17 +230,23 @@ def run(config_dir, engine, acquired_lock=None):
             controller.write(status)
             db.execute("UPDATE runs SET status=?, finished=?, summary=? WHERE id=?",
                        (status, utcnow(), json.dumps(results), run_id))
+            recovered = status == 'verified' and reporting.enabled(config) and recovery.record(db, config, run_id)
+            if recovered:
+                db.execute('UPDATE runs SET notification=? WHERE id=?', ('pending recovery email', run_id))
             db.commit()
             if status != "verified":
                 notification = send(config, config_dir, f"backup {status}",
                                     f"Run {run_id}\n" + json.dumps(results, indent=2), kind=status, run_id=run_id)
+            elif recovered:
+                notification = 'pending recovery email'
             elif reporting.enabled(config) and reporting.mode(config) == "every_success":
                 notification = send(config, config_dir, "backup verified", "Archive verification passed.",
                                     kind="verified", run_id=run_id)
             else:
                 notification = "not needed"
-            db.execute("UPDATE runs SET notification=? WHERE id=?", (notification, run_id))
-            db.commit()
+            if not recovered:
+                db.execute("UPDATE runs SET notification=? WHERE id=?", (notification, run_id))
+                db.commit()
         print(json.dumps({"run": run_id, "status": status, "accounts": results, "notification": notification}))
     reporting_tick(config_dir)
     return status == "verified"
@@ -288,4 +295,4 @@ def reporting_tick(config_dir):
         reporting.tick(config_dir)
     except Exception:
         # Reporting must never change the result of media verification.
-        print('{"notification_error":"Summary or activity reporting failed; inspect notification settings and config storage"}', flush=True)
+        print('{"notification_error":"Backup notification reporting failed; inspect email settings and configuration storage"}', flush=True)

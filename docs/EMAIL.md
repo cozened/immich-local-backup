@@ -17,6 +17,16 @@ On the separate **Settings → Notifications** tab, choose **No reports**, **Aft
 
 ## Delivery and retries
 
+### Recovery after a backup failure
+
+When email delivery is enabled, the first fully verified backup after a failed or interrupted run sends **Backup recovered** immediately, independently of No reports, Weekly or Monthly. The email includes the first problem time, recovery time and each account's newly verified originals and size. Multiple failures remain one unresolved episode until every enabled account in a run verifies. The recovery email replaces that run's ordinary success email when After every successful backup is selected; later successful runs follow the saved report preference again.
+
+An intentionally stopped backup does not open a recovery episode. Stopping a later retry also does not erase an existing failure. A subsequent failure after recovery opens a new episode. Updating does not resend old recoveries; an existing unresolved failure can be closed by the next fully verified run.
+
+Recovery events are committed in the same local history transaction as the verified run, then queued by the normal in-container reporter. A restart before queueing preserves the event. Queueing failures retry after ten minutes, and queued messages use the existing delivery retries and stable event IDs. Recovery email does not enable disabled delivery; no new recovery event is created while email is off. Already retained messages wait while delivery is off, like other queued email. Delivery acceptance still cannot prove inbox receipt.
+
+### Background delivery
+
 The container queues messages durably before a background worker sends them. It checks every 30 seconds, retries failures with increasing delays up to one hour, and retains unsent messages across container recreation with the same config volume. Failed messages and their fixed diagnostics are visible in Settings; **Email delivery → Delivery status** shows pending counts and the latest report status; accepted run notifications update history. Changing and activating credentials makes retained messages eligible at the next worker check. The delivery worker has its own lock and does not hold the backup lock. Notifications can be turned off in the dashboard while retaining the queue.
 
 Resend uses a stable idempotency key for each queued event and a fixed payload across retries. Resend retains these keys for [24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys). SMTP Message-IDs and local receipts reduce accidental repeats but are not an exactly-once delivery guarantee. A crash after remote acceptance before local acknowledgement can repeat email, particularly beyond Resend's window. Acceptance by SMTP or Resend is not proof of inbox receipt; the migration's explicit checkbox records your confirmation of the test.

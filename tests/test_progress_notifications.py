@@ -112,12 +112,13 @@ class ProgressNotificationTests(unittest.TestCase):
 
     def test_digest_and_issues_only_modes_suppress_success_but_keep_failures_immediate(self):
         directory, config = self.config()
-        for mode in ('issues_only', 'weekly', 'monthly'):
+        for index, mode in enumerate(('issues_only', 'weekly', 'monthly')):
             config['notification_mode'] = mode
             atomic_json(directory / 'settings.json', config)
             with patch('ilb.runner.archive_account', return_value={'account': 'john', 'status': 'verified', 'added_files': 0}), contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(run(directory, 'unused'))
-            self.assertEqual(list(pending(directory)), [])
+            self.assertEqual([event['kind'] for _, event in pending(directory)], ['recovered'] if index else [])
+            accept(directory)
             with patch('ilb.runner.archive_account', side_effect=BackupError('Failure')), contextlib.redirect_stdout(io.StringIO()):
                 self.assertFalse(run(directory, 'unused'))
             events = list(pending(directory))

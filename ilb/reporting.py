@@ -189,6 +189,8 @@ def tick(directory, now=None):
         # Settings are replaced atomically. A snapshot can safely coexist with
         # account edits; only this separate lock protects notification state.
         config = load_config(directory)
+        from .recovery import deliver as deliver_recoveries
+        deliver_recoveries(directory, config, db, now)
         validate(config)
         state = read_state(directory)
         old = json.dumps(state, sort_keys=True)

@@ -57,7 +57,9 @@ def _notifications(config, busy, form):
                       (('issues_only', 'No reports'), ('every_success', 'After every successful backup'), ('weekly', 'Weekly'), ('monthly', 'Monthly')))
     days = ''.join(f'<option value="{day}"{" selected" if config.get("summary_weekday", 0) == day else ""}>{name}</option>' for day, name in enumerate(WEEKDAYS))
     quiet_days = config.get('no_new_media_days', 0)
-    fields = ('<h3>Problem alerts</h3><p class="help-text">Failed, interrupted and stopped backups are always emailed when delivery is enabled.</p>'
+    fields = ('<h3>Problem alerts and recovery</h3><p class="help-text">Failed, interrupted and stopped backups are always emailed when delivery is enabled. '
+              'After a failure or interruption, the first fully verified backup sends one recovery email, regardless of your report schedule. '
+              'Stopping a backup intentionally does not trigger a recovery email.</p>'
               '<div class="settings-divider"><h3>Backup reports</h3>'
               f'<div class="settings-report-fields"><div><label for="notification-mode">Send a report</label><select id="notification-mode" name="notification_mode">{choices}</select></div>'
               '<div id="summary-weekday"><label for="summary-day">Day of the week</label>'
